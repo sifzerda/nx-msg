@@ -1,6 +1,5 @@
-// src/__tests__/Header.test.jsx
-
 /** @jest-environment jsdom */
+// src/__tests__/Header.test.jsx
 
 import {
   jest,

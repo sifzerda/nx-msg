@@ -1,6 +1,5 @@
-﻿// src/store/__tests__/usePresenceStore.test.js
-
-/** @jest-environment node */
+﻿/** @jest-environment node */
+// src/store/__tests__/usePresenceStore.test.js
 
 import { describe, test, expect, jest, beforeEach } from "@jest/globals";
 

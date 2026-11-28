@@ -11,8 +11,6 @@ const MIN_SEARCH_LENGTH = 2;
 const MAX_SEARCH_LENGTH = 100;
 const SEARCH_LIMIT = 20;
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /* -------------------- HELPERS -------------------- */
 
 function validateContactId(contactId) {
@@ -21,10 +19,8 @@ function validateContactId(contactId) {
   }
 }
 
-function normalizeSearch(query) {
-  if (typeof query !== "string") {
-    return "";
-  }
+export function normalizeSearch(query) {
+  if (typeof query !== "string") return "";
 
   return query
     .trim()
@@ -46,18 +42,27 @@ async function requireUserId() {
   return user.id;
 }
 
+async function requireContactUser(contactId) {
+  validateContactId(contactId);
+  return requireUserId();
+}
+
 /* -------------------- SEARCH -------------------- */
 
-export async function searchUsers(query) {
+export async function searchUsers(query, { signal } = {}) {
   const search = normalizeSearch(query);
 
   if (search.length < MIN_SEARCH_LENGTH) {
     return [];
   }
 
+  signal?.throwIfAborted();
+
   const userId = await requireUserId();
 
-  const { data, error } = await supabase
+  signal?.throwIfAborted();
+
+  let request = supabase
     .from("profiles")
     .select(PROFILE_COLUMNS)
     .or(
@@ -67,6 +72,14 @@ export async function searchUsers(query) {
     .order("username", { ascending: true })
     .order("id", { ascending: true })
     .limit(SEARCH_LIMIT);
+
+  if (signal) {
+    request = request.abortSignal(signal);
+  }
+
+  const { data, error } = await request;
+
+  signal?.throwIfAborted();
 
   if (error) throw error;
 
@@ -91,28 +104,20 @@ export async function getContacts() {
 
   if (error) throw error;
 
-  const contacts = [];
-
-  for (const row of data ?? []) {
-    if (!row.profiles) continue;
-
-    contacts.push({
-      ...row.profiles,
-      relationId: row.id,
-    });
-  }
-
-  return contacts;
+  return (data ?? [])
+    .filter((row) => row.profiles)
+    .map(({ id, profiles }) => ({
+      ...profiles,
+      relationId: id,
+    }));
 }
 
 /* -------------------- ADD CONTACT -------------------- */
 
 export async function addContact(contactId) {
-  validateContactId(contactId);
+  const userId = await requireContactUser(contactId);
 
-  const userId = await requireUserId();
-
-  if (userId === contactId) {
+  if (userId.toLowerCase() === contactId.toLowerCase()) {
     throw new Error("You cannot add yourself");
   }
 
@@ -129,9 +134,7 @@ export async function addContact(contactId) {
 /* -------------------- REMOVE CONTACT -------------------- */
 
 export async function removeContact(contactId) {
-  validateContactId(contactId);
-
-  const userId = await requireUserId();
+  const userId = await requireContactUser(contactId);
 
   const { error } = await supabase
     .from("contacts")

@@ -437,73 +437,29 @@ describe("notification sound initialisation", () => {
     cleanup =
       sounds.initializeNotificationSounds();
 
-    expect(addListener).toHaveBeenCalledWith(
-      "pointerdown",
-      expect.any(Function),
-      { passive: true }
-    );
-
-    expect(addListener).toHaveBeenCalledWith(
-      "keydown",
-      expect.any(Function)
-    );
-
-    expect(addListener).toHaveBeenCalledWith(
-      "storage",
-      expect.any(Function)
-    );
+    expect(addListener).toHaveBeenCalledWith("pointerdown", expect.any(Function),{ passive: true });
+    expect(addListener).toHaveBeenCalledWith("keydown", expect.any(Function), undefined);
+    expect(addListener).toHaveBeenCalledWith("storage", expect.any(Function), undefined);
   });
 
   test("removes browser listeners during cleanup", () => {
-    const removeListener = jest.spyOn(
-      window,
-      "removeEventListener"
-    );
+    const removeListener = jest.spyOn(window, "removeEventListener");
 
-    const dispose =
-      sounds.initializeNotificationSounds();
+    const dispose = sounds.initializeNotificationSounds();
 
     dispose();
 
-    expect(
-      removeListener
-    ).toHaveBeenCalledWith(
-      "pointerdown",
-      expect.any(Function)
-    );
-
-    expect(
-      removeListener
-    ).toHaveBeenCalledWith(
-      "keydown",
-      expect.any(Function)
-    );
-
-    expect(
-      removeListener
-    ).toHaveBeenCalledWith(
-      "storage",
-      expect.any(Function)
-    );
+    expect(removeListener).toHaveBeenCalledWith("pointerdown", expect.any(Function));
+    expect(removeListener).toHaveBeenCalledWith("keydown", expect.any(Function));
+    expect(removeListener).toHaveBeenCalledWith("storage", expect.any(Function));
   });
 
   test("synchronizes preferences across tabs", () => {
-    cleanup =
-      sounds.initializeNotificationSounds();
+    cleanup = sounds.initializeNotificationSounds();
 
-    localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({
-        volume: 25,
-        tone: "bell",
-      })
-    );
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ volume: 25, tone: "bell"}));
 
-    window.dispatchEvent(
-      new StorageEvent("storage", {
-        key: STORAGE_KEY,
-      })
-    );
+    window.dispatchEvent(new StorageEvent("storage", { key: STORAGE_KEY }));
 
     expect(store.getState()).toMatchObject({
       volume: 25,
@@ -512,8 +468,7 @@ describe("notification sound initialisation", () => {
   });
 
   test("ignores unrelated storage changes", () => {
-    cleanup =
-      sounds.initializeNotificationSounds();
+    cleanup = sounds.initializeNotificationSounds();
 
     localStorage.setItem(
       STORAGE_KEY,
@@ -526,22 +481,15 @@ describe("notification sound initialisation", () => {
       })
     );
 
-    expect(
-      store.getState().volume
-    ).toBe(60);
+    expect(store.getState().volume).toBe(60);
   });
 
   test("does not unlock audio for synthetic interactions", () => {
-    cleanup =
-      sounds.initializeNotificationSounds();
+    cleanup = sounds.initializeNotificationSounds();
 
-    window.dispatchEvent(
-      new Event("pointerdown")
-    );
+    window.dispatchEvent(new Event("pointerdown"));
 
-    expect(
-      mockAudioContext
-    ).not.toHaveBeenCalled();
+    expect(mockAudioContext).not.toHaveBeenCalled();
   });
 });
 
@@ -563,22 +511,13 @@ describe("notification sound preview", () => {
     async (tone, count) => {
       update({ tone });
 
-      const result =
-        await sounds.previewNotificationSound();
+      const result = await sounds.previewNotificationSound();
 
       expect(result).toBe(true);
 
-      expect(
-        mockContext.createOscillator
-      ).toHaveBeenCalledTimes(count);
-
-      expect(
-        mockOscillator.start
-      ).toHaveBeenCalledTimes(count);
-
-      expect(
-        mockOscillator.stop
-      ).toHaveBeenCalledTimes(count);
+      expect(mockContext.createOscillator).toHaveBeenCalledTimes(count);
+      expect(mockOscillator.start).toHaveBeenCalledTimes(count);
+      expect(mockOscillator.stop).toHaveBeenCalledTimes(count);
     }
   );
 
@@ -587,53 +526,37 @@ describe("notification sound preview", () => {
     await sounds.previewNotificationSound();
     await sounds.previewNotificationSound();
 
-    expect(
-      mockAudioContext
-    ).toHaveBeenCalledTimes(1);
+    expect(mockAudioContext).toHaveBeenCalledTimes(1);
   });
 
   test("resumes a suspended audio context", async () => {
     mockContext.state = "suspended";
 
-    expect(
-      await sounds.previewNotificationSound()
-    ).toBe(true);
+    expect(await sounds.previewNotificationSound()).toBe(true);
 
-    expect(
-      mockContext.resume
-    ).toHaveBeenCalledTimes(1);
+    expect(mockContext.resume).toHaveBeenCalledTimes(1);
   });
 
   test("handles rejected audio permissions", async () => {
     mockContext.state = "suspended";
 
-    mockContext.resume.mockRejectedValue(
-      new Error("Playback blocked")
-    );
+    mockContext.resume.mockRejectedValue(new Error("Playback blocked"));
 
-    expect(
-      await sounds.previewNotificationSound()
-    ).toBe(false);
+    expect(await sounds.previewNotificationSound()).toBe(false);
   });
 
   test("handles unsupported browsers", async () => {
     window.AudioContext = undefined;
 
-    expect(
-      await sounds.previewNotificationSound()
-    ).toBe(false);
+    expect(await sounds.previewNotificationSound()).toBe(false);
   });
 
   test("does not play at zero volume", async () => {
     update({ volume: 0 });
 
-    expect(
-      await sounds.previewNotificationSound()
-    ).toBe(false);
+    expect(await sounds.previewNotificationSound()).toBe(false);
 
-    expect(
-      mockContext.createOscillator
-    ).not.toHaveBeenCalled();
+    expect(mockContext.createOscillator).not.toHaveBeenCalled();
   });
 
   test("handles audio node creation failures", async () => {
@@ -643,9 +566,7 @@ describe("notification sound preview", () => {
       }
     );
 
-    expect(
-      await sounds.previewNotificationSound()
-    ).toBe(false);
+    expect(await sounds.previewNotificationSound()).toBe(false);
   });
 
   test("disconnects audio nodes after playback", async () => {
@@ -653,13 +574,8 @@ describe("notification sound preview", () => {
 
     mockOscillator.onended();
 
-    expect(
-      mockOscillator.disconnect
-    ).toHaveBeenCalled();
-
-    expect(
-      mockGain.disconnect
-    ).toHaveBeenCalled();
+    expect(mockOscillator.disconnect).toHaveBeenCalled();
+    expect(mockGain.disconnect).toHaveBeenCalled();
   });
 });
 
@@ -675,9 +591,7 @@ describe("incoming message sounds", () => {
   test("plays sounds for incoming private messages", () => {
     expect(incoming()).toBe(true);
 
-    expect(
-      mockOscillator.start
-    ).toHaveBeenCalled();
+    expect(mockOscillator.start).toHaveBeenCalled();
   });
 
   test("ignores messages sent by the current user", () => {

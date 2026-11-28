@@ -1,6 +1,5 @@
-// src/__tests__/useTypingIndicator.test.js
-
 /** @jest-environment jsdom */
+// src/__tests__/useTypingIndicator.test.js
 
 import {
     describe,

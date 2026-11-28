@@ -1,5 +1,5 @@
-// src/__tests__/logout.test.js
 /** @jest-environment jsdom */
+// src/__tests__/logout.test.js
 
 import {
   jest,

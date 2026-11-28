@@ -1,7 +1,6 @@
-// src/components/settings/NotificationSettings.jsx
-
 "use client";
 
+import { useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 
 import {
@@ -12,35 +11,177 @@ import {
   AlertCircle,
   RefreshCw,
   Volume2,
-  Info,
   Volume1,
   VolumeX,
+  Info,
   Play,
   RotateCcw,
 } from "lucide-react";
-import { useState } from "react";
 
 import {
   SOUND_OPTIONS,
   useNotificationSoundStore,
   previewNotificationSound,
 } from "@/lib/notificationSounds";
+
 import usePushStore from "@/store/usePushStore";
 import SettingsSection from "./SettingsSection";
 
-function enableNotifications() {
-  void usePushStore.getState().enable();
+/* -------------------- CONFIGURATION -------------------- */
+
+const BUTTON_STYLES = {
+  primary: "border border-accent bg-accent px-4 py-2.5 text-sm font-medium text-accent-foreground hover:bg-accent-hover",
+  secondary: "border border-border px-4 py-2.5 text-sm text-foreground hover:bg-surface-hover",
+  subtle: "text-xs text-muted hover:text-foreground",
+  link: "text-xs text-muted underline hover:text-foreground",
+};
+
+const MESSAGE_STYLES = {
+  muted: "text-muted",
+  warning: "text-amber-500",
+  error: "text-red-500",
+};
+
+const SOUND_TOGGLES = [
+  {
+    key: "activeConversation",
+    title: "Sounds in active conversation",
+    description: "Play sounds even when the conversation is currently open.",
+  },
+  {
+    key: "mentionsOnly",
+    title: "Group mentions only",
+    description: "Only play group message sounds when someone mentions you. Private messages are unaffected.",
+  },
+];
+
+const VOLUME_ICON_CLASS = "shrink-0 text-muted";
+
+/* -------------------- SHARED CONTROLS -------------------- */
+
+function ActionButton({
+  children,
+  icon: Icon,
+  variant = "secondary",
+  spinning = false,
+  disabled = false,
+  onClick,
+}) {
+  const compact = variant === "subtle" || variant === "link";
+
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onClick}
+      className={`flex items-center justify-center gap-2 rounded-lg transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${BUTTON_STYLES[variant]}`}
+    >
+      {Icon && (
+        <Icon
+          size={compact ? 14 : 17}
+          className={spinning ? "animate-spin" : undefined}
+          aria-hidden="true"
+        />
+      )}
+
+      {children}
+    </button>
+  );
 }
 
-function disableNotifications() {
-  void usePushStore.getState().disable();
+function Notice({
+  children,
+  tone = "muted",
+  icon: Icon,
+  role,
+}) {
+  if (!children) return null;
+
+  return (
+    <div
+      role={role}
+      className={`flex items-start gap-2 text-xs leading-relaxed ${MESSAGE_STYLES[tone]}`}
+    >
+      {Icon && (
+        <Icon size={15} className="shrink-0" aria-hidden="true" />
+      )}
+
+      <p>{children}</p>
+    </div>
+  );
 }
 
-function refreshNotifications() {
-  void usePushStore.getState().refresh();
+function LoadingStatus({ children }) {
+  return (
+    <div
+      role="status"
+      className="flex items-center gap-2 text-sm text-muted"
+    >
+      <LoaderCircle
+        size={17}
+        className="animate-spin"
+        aria-hidden="true"
+      />
+
+      {children}
+    </div>
+  );
 }
 
-/* -------------------- PUSH CONTROLS -------------------- */
+function InfoPanel({ children }) {
+  return (
+    <div className="flex items-start gap-3 rounded-lg border border-border bg-surface-secondary p-4">
+      <Info size={18} className="shrink-0 text-muted" aria-hidden="true" />
+
+      <p className="text-xs leading-relaxed text-muted">
+        {children}
+      </p>
+    </div>
+  );
+}
+
+function SoundToggle({
+  title,
+  description,
+  checked,
+  disabled = false,
+  onChange,
+}) {
+  return (
+    <label
+      className={`flex items-center justify-between gap-4 ${
+        disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer"
+      }`}
+    >
+      <span className="min-w-0">
+        <span className="block text-sm font-medium text-foreground">
+          {title}
+        </span>
+
+        <span className="mt-1 block text-xs leading-relaxed text-muted">
+          {description}
+        </span>
+      </span>
+
+      <span className="relative shrink-0">
+        <input
+          type="checkbox"
+          role="switch"
+          checked={checked}
+          disabled={disabled}
+          onChange={(event) => onChange(event.target.checked)}
+          className="peer sr-only"
+        />
+
+        <span className="block h-6 w-11 rounded-full bg-muted/40 transition-colors peer-checked:bg-accent peer-focus-visible:ring-2 peer-focus-visible:ring-accent" />
+
+        <span className="pointer-events-none absolute left-1 top-1 size-4 rounded-full bg-white shadow-sm transition-transform peer-checked:translate-x-5" />
+      </span>
+    </label>
+  );
+}
+
+/* -------------------- PUSH NOTIFICATIONS -------------------- */
 
 function PushNotificationControls() {
   const {
@@ -53,6 +194,9 @@ function PushNotificationControls() {
     signingOut,
     error,
     warning,
+    enable,
+    disable,
+    refresh,
   } = usePushStore(
     useShallow((state) => ({
       supported: state.supported,
@@ -64,212 +208,100 @@ function PushNotificationControls() {
       signingOut: state.signingOut,
       error: state.error,
       warning: state.warning,
+      enable: state.enable,
+      disable: state.disable,
+      refresh: state.refresh,
     }))
   );
 
   const busy = checking || loading || signingOut;
 
-  const permission =
-    supported && typeof Notification !== "undefined"
-      ? Notification.permission
-      : null;
+  const denied =
+    supported &&
+    typeof Notification !== "undefined" &&
+    Notification.permission === "denied";
 
-  const denied = permission === "denied";
+  const active = enabled && !denied;
 
   if (!initialized && !error) {
-    return (
-      <div
-        role="status"
-        className="flex items-center gap-2 text-sm text-muted"
-      >
-        <LoaderCircle
-          size={17}
-          className="animate-spin"
-        />
-
-        Checking notifications...
-      </div>
-    );
+    return <LoadingStatus>Checking notifications...</LoadingStatus>;
   }
 
   if (!supported) {
     return (
-      <div className="flex items-start gap-2 text-sm text-muted">
-        <BellOff size={18} className="shrink-0" />
-
-        <p>
-          Push notifications are not supported by
-          this browser.
-        </p>
-      </div>
+      <Notice icon={BellOff}>
+        Push notifications are not supported by this browser.
+      </Notice>
     );
   }
 
-  const ActionIcon = loading
-    ? LoaderCircle
-    : enabled
-      ? BellOff
-      : Bell;
-
-  const actionLabel = loading
-    ? "Please wait..."
-    : enabled
-      ? "Disable notifications"
-      : "Enable notifications";
-
   return (
     <div className="space-y-3">
-      <div
-        role="status"
-        className="flex items-center gap-2 text-xs text-muted"
-      >
+      <div role="status" className="flex items-center gap-2 text-xs text-muted">
         <span
           aria-hidden="true"
-          className={`size-2 rounded-full ${enabled && !denied
-            ? "bg-green-500"
-            : "bg-muted"
-            }`}
+          className={`size-2 rounded-full ${active ? "bg-green-500" : "bg-muted"}`}
         />
 
         {checking
           ? "Checking notifications..."
-          : enabled && !denied
+          : active
             ? "Notifications enabled"
             : "Notifications inactive"}
       </div>
 
-      <button
-        type="button"
+      <ActionButton
+        icon={loading ? LoaderCircle : enabled ? BellOff : Bell}
+        variant={enabled ? "secondary" : "primary"}
+        spinning={loading}
         disabled={busy || (!enabled && denied)}
-        onClick={
-          enabled
-            ? disableNotifications
-            : enableNotifications
-        }
-        className={`flex items-center justify-center gap-2 rounded-lg border px-4 py-2.5 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${enabled
-          ? "border-border text-foreground hover:bg-surface-hover"
-          : "border-accent bg-accent text-accent-foreground hover:bg-accent-hover"
-          }`}
+        onClick={enabled ? disable : enable}
       >
-        <ActionIcon
-          size={17}
-          className={loading ? "animate-spin" : ""}
-        />
-
-        {actionLabel}
-      </button>
+        {loading
+          ? "Please wait..."
+          : enabled
+            ? "Disable notifications"
+            : "Enable notifications"}
+      </ActionButton>
 
       {!enabled && (preference || error) && (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={disableNotifications}
-          className="text-xs text-muted underline hover:text-foreground disabled:opacity-50"
-        >
+        <ActionButton variant="link" disabled={busy} onClick={disable}>
           Disable saved notification preference
-        </button>
+        </ActionButton>
       )}
 
       {denied && (
-        <p className="text-xs leading-relaxed text-amber-500">
+        <Notice tone="warning">
           Notifications are blocked by your browser.
           Change the site permissions to enable them.
-        </p>
+        </Notice>
       )}
 
-      {error && (
-        <div
-          role="alert"
-          className="flex items-start gap-2 text-xs text-red-500"
-        >
-          <AlertCircle
-            size={15}
-            className="shrink-0"
-          />
+      <Notice tone="error" icon={AlertCircle} role="alert">
+        {error}
+      </Notice>
 
-          <p>{error}</p>
-        </div>
-      )}
+      <Notice tone="warning" role="status">
+        {warning}
+      </Notice>
 
-      {warning && (
-        <p
-          role="status"
-          className="text-xs text-amber-500"
-        >
-          {warning}
-        </p>
-      )}
-
-      <button
-        type="button"
+      <ActionButton
+        variant="subtle"
+        icon={RefreshCw}
+        spinning={checking}
         disabled={busy}
-        onClick={refreshNotifications}
-        className="flex items-center gap-2 text-xs text-muted hover:text-foreground disabled:opacity-50"
+        onClick={refresh}
       >
-        <RefreshCw
-          size={14}
-          className={checking ? "animate-spin" : ""}
-        />
-
         {error ? "Retry" : "Refresh status"}
-      </button>
+      </ActionButton>
     </div>
   );
 }
 
-/* -------------------- SOUND TOGGLE -------------------- */
-
-function SoundToggle({
-  title,
-  description,
-  checked,
-  disabled = false,
-  onChange,
-}) {
-  return (
-    <label
-      className={`flex items-center justify-between gap-4 ${disabled
-          ? "cursor-not-allowed opacity-50"
-          : "cursor-pointer"
-        }`}
-    >
-      <div className="min-w-0">
-        <span className="block text-sm font-medium text-foreground">
-          {title}
-        </span>
-
-        {description && (
-          <span className="mt-1 block text-xs leading-relaxed text-muted">
-            {description}
-          </span>
-        )}
-      </div>
-
-      <span className="relative shrink-0">
-        <input
-          type="checkbox"
-          role="switch"
-          checked={checked}
-          disabled={disabled}
-          onChange={(event) =>
-            onChange(event.target.checked)
-          }
-          className="peer sr-only"
-        />
-
-        <span className="block h-6 w-11 rounded-full bg-muted/40 transition-colors peer-checked:bg-accent peer-focus-visible:ring-2 peer-focus-visible:ring-accent" />
-
-        <span className="pointer-events-none absolute left-1 top-1 size-4 rounded-full bg-white shadow-sm transition-transform peer-checked:translate-x-5" />
-      </span>
-    </label>
-  );
-}
-
-/* -------------------- SOUND CONTROLS -------------------- */
+/* -------------------- NOTIFICATION SOUNDS -------------------- */
 
 function NotificationSoundControls() {
-  const [previewError, setPreviewError] =
-    useState("");
+  const [previewError, setPreviewError] = useState("");
 
   const {
     hydrated,
@@ -286,28 +318,25 @@ function NotificationSoundControls() {
       enabled: state.enabled,
       tone: state.tone,
       volume: state.volume,
-      activeConversation:
-        state.activeConversation,
+      activeConversation: state.activeConversation,
       mentionsOnly: state.mentionsOnly,
-      updatePreferences:
-        state.updatePreferences,
-      resetPreferences:
-        state.resetPreferences,
+      updatePreferences: state.updatePreferences,
+      resetPreferences: state.resetPreferences,
     }))
   );
 
-  function update(preferences) {
+  const toggleValues = { activeConversation, mentionsOnly };
+  const VolumeIcon = volume === 0 ? VolumeX : Volume1;
+
+  function update(key, value) {
     setPreviewError("");
-    updatePreferences(preferences);
+    updatePreferences({ [key]: value });
   }
 
   async function handlePreview() {
     setPreviewError("");
 
-    const played =
-      await previewNotificationSound();
-
-    if (!played) {
+    if (!(await previewNotificationSound())) {
       setPreviewError(
         "Unable to play the sound. Check your browser audio settings."
       );
@@ -320,19 +349,7 @@ function NotificationSoundControls() {
   }
 
   if (!hydrated) {
-    return (
-      <div
-        role="status"
-        className="flex items-center gap-2 text-sm text-muted"
-      >
-        <LoaderCircle
-          size={16}
-          className="animate-spin"
-        />
-
-        Loading sound preferences...
-      </div>
-    );
+    return <LoadingStatus>Loading sound preferences...</LoadingStatus>;
   }
 
   return (
@@ -341,14 +358,10 @@ function NotificationSoundControls() {
         title="Message sounds"
         description="Play a sound when receiving new messages."
         checked={enabled}
-        onChange={(value) =>
-          update({ enabled: value })
-        }
+        onChange={(value) => update("enabled", value)}
       />
 
       <div className="space-y-5 border-t border-border pt-5">
-        {/* Tone selection */}
-
         <div className="space-y-2">
           <label
             htmlFor="notification-tone"
@@ -362,37 +375,25 @@ function NotificationSoundControls() {
               id="notification-tone"
               value={tone}
               disabled={!enabled}
-              onChange={(event) =>
-                update({
-                  tone: event.target.value,
-                })
-              }
+              onChange={(event) => update("tone", event.target.value)}
               className="min-w-0 flex-1 rounded-lg border border-border bg-surface-secondary px-3 py-2.5 text-sm text-foreground outline-none focus:border-accent disabled:opacity-50"
             >
-              {SOUND_OPTIONS.map((option) => (
-                <option
-                  key={option.value}
-                  value={option.value}
-                >
-                  {option.label}
+              {SOUND_OPTIONS.map(({ value, label }) => (
+                <option key={value} value={value}>
+                  {label}
                 </option>
               ))}
             </select>
 
-            <button
-              type="button"
+            <ActionButton
+              icon={Play}
               disabled={!enabled || volume === 0}
               onClick={handlePreview}
-              className="flex items-center justify-center gap-2 rounded-lg border border-border px-4 py-2 text-sm text-foreground transition-colors hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <Play size={15} />
-
               Preview
-            </button>
+            </ActionButton>
           </div>
         </div>
-
-        {/* Volume */}
 
         <div className="space-y-3">
           <div className="flex items-center justify-between">
@@ -409,17 +410,11 @@ function NotificationSoundControls() {
           </div>
 
           <div className="flex items-center gap-3">
-            {volume === 0 ? (
-              <VolumeX
-                size={18}
-                className="shrink-0 text-muted"
-              />
-            ) : (
-              <Volume1
-                size={18}
-                className="shrink-0 text-muted"
-              />
-            )}
+            <VolumeIcon
+              size={18}
+              className={VOLUME_ICON_CLASS}
+              aria-hidden="true"
+            />
 
             <input
               id="notification-volume"
@@ -429,91 +424,54 @@ function NotificationSoundControls() {
               step={5}
               value={volume}
               disabled={!enabled}
-              onChange={(event) =>
-                update({
-                  volume: Number(
-                    event.target.value
-                  ),
-                })
-              }
+              onChange={(event) => update("volume", Number(event.target.value))}
               className="min-w-0 flex-1 cursor-pointer accent-accent disabled:cursor-not-allowed disabled:opacity-50"
             />
 
             <Volume2
               size={18}
-              className="shrink-0 text-muted"
+              className={VOLUME_ICON_CLASS}
+              aria-hidden="true"
             />
           </div>
         </div>
 
-        {/* Playback behaviour */}
-
         <div className="space-y-5 border-t border-border pt-5">
-          <SoundToggle
-            title="Sounds in active conversation"
-            description="Play sounds even when the conversation is currently open."
-            checked={activeConversation}
-            disabled={!enabled}
-            onChange={(value) =>
-              update({
-                activeConversation: value,
-              })
-            }
-          />
-
-          <SoundToggle
-            title="Group mentions only"
-            description="Only play group message sounds when someone mentions you. Private messages are unaffected."
-            checked={mentionsOnly}
-            disabled={!enabled}
-            onChange={(value) =>
-              update({
-                mentionsOnly: value,
-              })
-            }
-          />
+          {SOUND_TOGGLES.map(({ key, ...config }) => (
+            <SoundToggle
+              key={key}
+              {...config}
+              checked={toggleValues[key]}
+              disabled={!enabled}
+              onChange={(value) => update(key, value)}
+            />
+          ))}
         </div>
       </div>
 
-      {previewError && (
-        <p
-          role="alert"
-          className="text-xs text-amber-500"
-        >
-          {previewError}
-        </p>
-      )}
+      <Notice tone="warning" role="alert">
+        {previewError}
+      </Notice>
 
-      <div className="flex items-start gap-3 rounded-lg border border-border bg-surface-secondary p-4">
-        <Info
-          size={18}
-          className="shrink-0 text-muted"
-        />
+      <InfoPanel>
+        Sound preferences are saved on this device.
+        Custom sounds play while Messenger is visible and focused.
+        Background notification sounds are controlled by your browser
+        and operating system.
+      </InfoPanel>
 
-        <p className="text-xs leading-relaxed text-muted">
-          Sound preferences are saved on this
-          device. Custom sounds play while
-          Messenger is visible and focused.
-          Background notification sounds are
-          controlled by your browser and
-          operating system.
-        </p>
-      </div>
-
-      <button
-        type="button"
+      <ActionButton
+        variant="subtle"
+        icon={RotateCcw}
         onClick={handleReset}
-        className="flex items-center gap-2 text-xs text-muted transition-colors hover:text-foreground"
       >
-        <RotateCcw size={14} />
-
         Reset sound preferences
-      </button>
+      </ActionButton>
     </div>
   );
 }
 
-/* -------------------- SETTINGS -------------------- */
+/* -------------------- SETTINGS PAGE -------------------- */
 
 export default function NotificationSettings() {
   return (
@@ -535,9 +493,8 @@ export default function NotificationSettings() {
       >
         <div className="space-y-4">
           <p className="text-sm leading-relaxed text-muted">
-            Receive notifications when Messenger is
-            minimised or closed, provided your browser
-            and device support background notifications.
+            Receive notifications when Messenger is minimised or closed,
+            provided your browser and device support background notifications.
           </p>
 
           <div className="flex flex-wrap items-start justify-between gap-4 rounded-xl border border-border bg-surface-secondary p-4">
@@ -547,27 +504,17 @@ export default function NotificationSettings() {
               </h3>
 
               <p className="mt-1 text-xs text-muted">
-                Manage your notification preference
-                and this device&apos;s subscription.
+                Manage your notification preference and this device&apos;s subscription.
               </p>
             </div>
 
             <PushNotificationControls />
           </div>
 
-          <div className="flex items-start gap-3 rounded-lg border border-border bg-surface-secondary p-4">
-            <Info
-              size={18}
-              className="shrink-0 text-muted"
-            />
-
-            <p className="text-xs leading-relaxed text-muted">
-              Your browser may request permission before
-              enabling notifications. If permission has
-              been denied, restore it manually in your
-              browser settings.
-            </p>
-          </div>
+          <InfoPanel>
+            Your browser may request permission before enabling notifications.
+            If permission has been denied, restore it manually in your browser settings.
+          </InfoPanel>
         </div>
       </SettingsSection>
 

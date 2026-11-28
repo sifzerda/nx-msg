@@ -1,5 +1,3 @@
-// src/components/AuthForm.jsx
-
 "use client";
 
 import { useRef, useState } from "react";
@@ -7,7 +5,6 @@ import Link from "next/link";
 import { LoaderCircle } from "lucide-react";
 
 import { createClient } from "@/lib/supabase/client";
-
 import {
   logout,
   notifySessionChange,
@@ -15,95 +12,236 @@ import {
 } from "@/lib/logout";
 
 const MIN_PASSWORD_LENGTH = 6;
-
-const INPUT_CLASS =
-  "w-full rounded-lg border border-gray-700 bg-gray-800 p-3 text-white outline-none focus:border-blue-500 disabled:opacity-50";
+const INPUT_CLASS = "w-full rounded-lg border border-gray-700 bg-gray-800 p-3 text-white outline-none focus:border-blue-500 disabled:opacity-50";
+const SUCCESS_CLASS = "rounded-lg border border-green-500/20 bg-green-500/10 p-3 text-sm text-green-400";
+const RECOVERY_SUCCESS = "If an account exists for this email address, you will receive a password recovery link. Please check your inbox and spam folder.";
+const INVALID_RECOVERY = "Your recovery session is invalid or has expired. Please request a new recovery link.";
 
 const FORM_CONFIG = {
   login: {
     title: "Welcome Back",
-    submitLabel: "Log In",
-    loadingLabel: "Logging in...",
-    email: true,
-    password: true,
-    passwordAutoComplete: "current-password",
-    alternateText: "Don't have an account?",
-    alternateHref: "/register",
-    alternateLabel: "Register",
+    submit: "Log In",
+    loading: "Logging in...",
+    fields: ["email", "password"],
+    alternate: [
+      "Don't have an account?",
+      "/register",
+      "Register",
+    ],
   },
 
   register: {
     title: "Create Account",
-    submitLabel: "Register",
-    loadingLabel: "Creating account...",
-    email: true,
-    password: true,
-    confirmPassword: true,
-    passwordAutoComplete: "new-password",
-    alternateText: "Already registered?",
-    alternateHref: "/login",
-    alternateLabel: "Log in",
+    submit: "Register",
+    loading: "Creating account...",
+    fields: ["email", "password", "confirmPassword"],
+    alternate: [
+      "Already registered?",
+      "/login",
+      "Log in",
+    ],
   },
 
   forgot: {
     title: "Forgot Password",
     description:
       "Enter your email address to receive a password recovery link.",
-    submitLabel: "Send Recovery Email",
-    loadingLabel: "Sending email...",
-    email: true,
-    alternateText: "Remember your password?",
-    alternateHref: "/login",
-    alternateLabel: "Log in",
+    submit: "Send Recovery Email",
+    loading: "Sending email...",
+    fields: ["email"],
+    alternate: [
+      "Remember your password?",
+      "/login",
+      "Log in",
+    ],
   },
 
   reset: {
     title: "Reset Password",
-    description:
-      "Choose a new password for your account.",
-    submitLabel: "Update Password",
-    loadingLabel: "Updating password...",
-    password: true,
-    confirmPassword: true,
-    passwordAutoComplete: "new-password",
-    alternateText: "Need another recovery link?",
-    alternateHref: "/forgot-password",
-    alternateLabel: "Request one",
+    description: "Choose a new password for your account.",
+    submit: "Update Password",
+    loading: "Updating password...",
+    fields: ["password", "confirmPassword"],
+    alternate: [
+      "Need another recovery link?",
+      "/forgot-password",
+      "Request one",
+    ],
   },
 };
 
-const SUCCESS_CLASS =
-  "rounded-lg border border-green-500/20 bg-green-500/10 p-3 text-sm text-green-400";
+/* -------------------- VALIDATION -------------------- */
 
-/* -------------------- SHARED INPUT -------------------- */
+function getCredentials(form) {
+  const data = new FormData(form);
 
-function AuthInput({
-  name,
-  label,
-  type = "text",
-  autoComplete,
-  minLength,
-}) {
+  return {
+    email: String(data.get("email") ?? "").trim(),
+    password: String(data.get("password") ?? ""),
+    confirmPassword: String(data.get("confirmPassword") ?? ""),
+  };
+}
+
+function validateCredentials(fields, credentials, passwordUpdated) {
+  if (passwordUpdated) return "";
+
+  const { email, password, confirmPassword } = credentials;
+
+  if (fields.includes("email") && !email) {
+    return "Email address is required.";
+  }
+
+  if (fields.includes("password") && !password) {
+    return "Password is required.";
+  }
+
+  if (fields.includes("confirmPassword")) {
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      return `Password must contain at least ${MIN_PASSWORD_LENGTH} characters.`;
+    }
+
+    if (password !== confirmPassword) {
+      return "Passwords do not match.";
+    }
+  }
+
+  return "";
+}
+
+/* -------------------- AUTH OPERATIONS -------------------- */
+
+async function requestRecovery(auth, email) {
+  const { error } = await auth.resetPasswordForEmail(email, {
+    redirectTo: new URL(
+      "/auth/confirm",
+      window.location.origin
+    ).href,
+  });
+
+  if (!error) return;
+
+  if (error.status === 429) {
+    throw new Error(
+      "Too many recovery requests. Please try again later."
+    );
+  }
+
+  if (error.code !== "user_not_found") {
+    throw new Error(
+      "Unable to process the recovery request. Please try again later."
+    );
+  }
+}
+
+async function updatePassword(auth, password, recoveryUserId) {
+  const { data, error } = await auth.getUser();
+
+  if (
+    error ||
+    !data?.user ||
+    data.user.id !== recoveryUserId
+  ) {
+    throw new Error(INVALID_RECOVERY);
+  }
+
+  const { error: updateError } = await auth.updateUser({
+    password,
+  });
+
+  if (updateError) throw updateError;
+}
+
+async function authenticate(auth, mode, credentials) {
+  const { email, password } = credentials;
+  const isRegister = mode === "register";
+
+  const { data, error } = isRegister
+    ? await auth.signUp({ email, password })
+    : await auth.signInWithPassword({ email, password });
+
+  if (error) throw error;
+
+  if (!isRegister && !data?.session) {
+    throw new Error(
+      "Unable to establish an authenticated session."
+    );
+  }
+
+  if (data?.session) {
+    notifySessionChange();
+    return "/messages";
+  }
+
+  return "/login?registered=true";
+}
+
+/* -------------------- SHARED UI -------------------- */
+
+function AuthInput({ name, mode }) {
+  const isEmail = name === "email";
+  const isConfirm = name === "confirmPassword";
+  const isNewPassword = mode !== "login";
+
+  const label = isEmail
+    ? "Email address"
+    : isConfirm
+      ? "Confirm password"
+      : mode === "reset"
+        ? "New password"
+        : "Password";
+
   return (
     <div className="space-y-2">
-      <label
-        htmlFor={name}
-        className="text-sm text-gray-300"
-      >
+      <label htmlFor={name} className="text-sm text-gray-300">
         {label}
       </label>
 
       <input
         id={name}
         name={name}
-        type={type}
+        type={isEmail ? "email" : "password"}
         placeholder={label}
-        autoComplete={autoComplete}
-        minLength={minLength}
+        autoComplete={
+          isEmail
+            ? "email"
+            : isNewPassword
+              ? "new-password"
+              : "current-password"
+        }
+        minLength={
+          !isEmail && isNewPassword
+            ? MIN_PASSWORD_LENGTH
+            : undefined
+        }
         required
         className={INPUT_CLASS}
       />
     </div>
+  );
+}
+
+function StatusMessage({ children, error = false }) {
+  if (!children) return null;
+
+  return (
+    <p
+      role={error ? "alert" : "status"}
+      className={error ? "text-sm text-red-400" : SUCCESS_CLASS}
+    >
+      {children}
+    </p>
+  );
+}
+
+function AuthLink({ href, children }) {
+  return (
+    <Link
+      href={href}
+      prefetch={false}
+      className="text-blue-400 hover:underline"
+    >
+      {children}
+    </Link>
   );
 }
 
@@ -117,79 +255,34 @@ export default function AuthForm({
   recoveryUserId = null,
 }) {
   const config = FORM_CONFIG[mode];
-
-  const isLogin = mode === "login";
-  const isRegister = mode === "register";
-  const isForgot = mode === "forgot";
-  const isReset = mode === "reset";
+  const [alternateText, alternateHref, alternateLabel] =
+    config.alternate;
 
   const submittingRef = useRef(false);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
-  const [passwordUpdated, setPasswordUpdated] =
-    useState(false);
-
-  /* -------------------- SUBMISSION -------------------- */
+  const [passwordUpdated, setPasswordUpdated] = useState(false);
 
   async function handleSubmit(event) {
     event.preventDefault();
 
     if (submittingRef.current) return;
 
-    const formData = new FormData(
-      event.currentTarget
-    );
+    const credentials = getCredentials(event.currentTarget);
 
-    const email = String(
-      formData.get("email") ?? ""
-    ).trim();
-
-    const password = String(
-      formData.get("password") ?? ""
-    );
-
-    const confirmPassword = String(
-      formData.get("confirmPassword") ?? ""
-    );
-
-    setError("");
     setSuccess("");
 
-    if (config.email && !email) {
-      setError("Email address is required.");
-      return;
-    }
+    const validationError = validateCredentials(
+      config.fields,
+      credentials,
+      passwordUpdated
+    );
 
-    if (
-      config.password &&
-      !password &&
-      !passwordUpdated
-    ) {
-      setError("Password is required.");
-      return;
-    }
+    setError(validationError);
 
-    if (
-      config.confirmPassword &&
-      !passwordUpdated
-    ) {
-      if (
-        password.length < MIN_PASSWORD_LENGTH
-      ) {
-        setError(
-          `Password must contain at least ${MIN_PASSWORD_LENGTH} characters.`
-        );
-
-        return;
-      }
-
-      if (password !== confirmPassword) {
-        setError("Passwords do not match.");
-        return;
-      }
-    }
+    if (validationError) return;
 
     submittingRef.current = true;
     setLoading(true);
@@ -197,125 +290,42 @@ export default function AuthForm({
     let navigating = false;
 
     try {
-      const supabase = createClient();
+      let destination;
 
-      /* -------------------- FORGOT PASSWORD -------------------- */
+      if (mode === "reset" && passwordUpdated) {
+        await logout();
+        destination = "/login?passwordReset=true";
+      } else {
+        const { auth } = createClient();
 
-      if (isForgot) {
-        const { error: authError } =
-          await supabase.auth.resetPasswordForEmail(
-            email,
-            {
-              redirectTo: new URL(
-                "/auth/confirm",
-                window.location.origin
-              ).href,
-            }
-          );
-
-        if (authError) {
-          if (authError.status === 429) {
-            throw new Error(
-              "Too many recovery requests. Please try again later."
-            );
-          }
-
-          // Do not reveal whether an account exists.
-          if (
-            authError.code !== "user_not_found"
-          ) {
-            throw new Error(
-              "Unable to process the recovery request. Please try again later."
-            );
-          }
+        if (mode === "forgot") {
+          await requestRecovery(auth, credentials.email);
+          setSuccess(RECOVERY_SUCCESS);
+          return;
         }
 
-        setSuccess(
-          "If an account exists for this email address, you will receive a password recovery link. Please check your inbox and spam folder."
-        );
-
-        return;
-      }
-
-      /* -------------------- RESET PASSWORD -------------------- */
-
-      if (isReset) {
-        if (!passwordUpdated) {
-          const { data, error: userError } =
-            await supabase.auth.getUser();
-
-          if (
-            userError ||
-            !data.user ||
-            data.user.id !== recoveryUserId
-          ) {
-            throw new Error(
-              "Your recovery session is invalid or has expired. Please request a new recovery link."
-            );
-          }
-
-          const { error: authError } =
-            await supabase.auth.updateUser({
-              password,
-            });
-
-          if (authError) throw authError;
+        if (mode === "reset") {
+          await updatePassword(
+            auth,
+            credentials.password,
+            recoveryUserId
+          );
 
           setPasswordUpdated(true);
+
+          await logout();
+          destination = "/login?passwordReset=true";
+        } else {
+          destination = await authenticate(auth, mode, credentials);
         }
-
-        // Reuse existing application and push cleanup.
-        await logout();
-
-        redirectAfterAuth("/login?passwordReset=true");
-
-        navigating = true;
-
-        return;
-      }
-
-      /* -------------------- LOGIN / REGISTER -------------------- */
-
-      const credentials = {
-        email,
-        password,
-      };
-
-      const { data, error: authError } =
-        isRegister
-          ? await supabase.auth.signUp(
-            credentials
-          )
-          : await supabase.auth.signInWithPassword(
-            credentials
-          );
-
-      if (authError) {
-        throw authError;
-      }
-
-      if (isLogin && !data.session) {
-        throw new Error(
-          "Unable to establish an authenticated session."
-        );
-      }
-
-      const destination =
-        isRegister && !data.session
-          ? "/login?registered=true"
-          : "/messages";
-
-      if (data.session) {
-        notifySessionChange();
       }
 
       redirectAfterAuth(destination);
-
       navigating = true;
     } catch (error) {
       setError(
         error?.message ||
-        "Authentication failed. Please try again."
+          "Authentication failed. Please try again."
       );
     } finally {
       if (!navigating) {
@@ -325,7 +335,11 @@ export default function AuthForm({
     }
   }
 
-  /* -------------------- RENDER -------------------- */
+  const submitLabel = loading
+    ? config.loading
+    : passwordUpdated
+      ? "Return to login"
+      : config.submit;
 
   return (
     <div className="flex h-full min-h-0 items-center justify-center overflow-y-auto bg-gray-950 px-4 py-6">
@@ -344,121 +358,51 @@ export default function AuthForm({
           </p>
         )}
 
-        {isLogin && registered && (
-          <p
-            role="status"
-            className={SUCCESS_CLASS}
-          >
-            Registration submitted. Check your
-            email for a confirmation link before
-            logging in.
-          </p>
+        {mode === "login" && registered && (
+          <StatusMessage>
+            Registration submitted. Check your email for a
+            confirmation link before logging in.
+          </StatusMessage>
         )}
 
-        {isLogin && passwordReset && (
-          <p
-            role="status"
-            className={SUCCESS_CLASS}
-          >
-            Your password has been updated
-            successfully. Log in using your new
-            password.
-          </p>
+        {mode === "login" && passwordReset && (
+          <StatusMessage>
+            Your password has been updated successfully.
+            Log in using your new password.
+          </StatusMessage>
         )}
 
-        {isForgot && recoveryError && (
-          <p
-            role="alert"
-            className="rounded-lg border border-red-500/20 bg-red-500/10 p-3 text-sm text-red-400"
-          >
-            The recovery link is invalid or has
-            expired. Please request a new one.
-          </p>
+        {mode === "forgot" && recoveryError && (
+          <StatusMessage error>
+            The recovery link is invalid or has expired.
+            Please request a new one.
+          </StatusMessage>
         )}
 
-        {success && (
-          <p
-            role="status"
-            className={SUCCESS_CLASS}
-          >
-            {success}
-          </p>
-        )}
+        <StatusMessage>{success}</StatusMessage>
 
         {passwordUpdated ? (
-          <p
-            role="status"
-            className={SUCCESS_CLASS}
-          >
-            Password updated. Finish signing out
-            before logging in again.
-          </p>
+          <StatusMessage>
+            Password updated. Finish signing out before
+            logging in again.
+          </StatusMessage>
         ) : (
-          <fieldset
-            disabled={loading}
-            className="min-w-0 space-y-4"
-          >
-            {config.email && (
-              <AuthInput
-                name="email"
-                label="Email address"
-                type="email"
-                autoComplete="email"
-              />
-            )}
+          <fieldset disabled={loading} className="min-w-0 space-y-4">
+            {config.fields.map((name) => (
+              <AuthInput key={name} name={name} mode={mode} />
+            ))}
 
-            {config.password && (
-              <AuthInput
-                name="password"
-                label={
-                  isReset
-                    ? "New password"
-                    : "Password"
-                }
-                type="password"
-                autoComplete={
-                  config.passwordAutoComplete
-                }
-                minLength={
-                  config.confirmPassword
-                    ? MIN_PASSWORD_LENGTH
-                    : undefined
-                }
-              />
-            )}
-
-            {config.confirmPassword && (
-              <AuthInput
-                name="confirmPassword"
-                label="Confirm password"
-                type="password"
-                autoComplete="new-password"
-                minLength={MIN_PASSWORD_LENGTH}
-              />
-            )}
-
-            {isLogin && (
+            {mode === "login" && (
               <div className="flex justify-end">
-                <Link
-                  href="/forgot-password"
-                  prefetch={false}
-                  className="text-sm text-blue-400 hover:underline"
-                >
+                <AuthLink href="/forgot-password">
                   Forgot password?
-                </Link>
+                </AuthLink>
               </div>
             )}
           </fieldset>
         )}
 
-        {error && (
-          <p
-            role="alert"
-            className="text-sm text-red-400"
-          >
-            {error}
-          </p>
-        )}
+        <StatusMessage error>{error}</StatusMessage>
 
         <button
           type="submit"
@@ -473,23 +417,14 @@ export default function AuthForm({
             />
           )}
 
-          {loading
-            ? config.loadingLabel
-            : passwordUpdated
-              ? "Return to login"
-              : config.submitLabel}
+          {submitLabel}
         </button>
 
         <p className="text-center text-sm text-gray-400">
-          {config.alternateText}{" "}
-
-          <Link
-            href={config.alternateHref}
-            prefetch={false}
-            className="text-blue-400 hover:underline"
-          >
-            {config.alternateLabel}
-          </Link>
+          {alternateText}{" "}
+          <AuthLink href={alternateHref}>
+            {alternateLabel}
+          </AuthLink>
         </p>
       </form>
     </div>

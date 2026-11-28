@@ -1,6 +1,5 @@
-// src/__tests__/typing.test.js
-
 /** @jest-environment node */
+// src/__tests__/typing.test.js
 
 import {
   describe,

@@ -1,5 +1,5 @@
-// src/__tests__/blocks.test.js
 /** @jest-environment node */
+// src/__tests__/blocks.test.js
 
 import {
     describe,

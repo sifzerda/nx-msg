@@ -1,3 +1,5 @@
+// src/lib/notificationSounds.js
+
 "use client";
 
 import { create } from "zustand";
@@ -6,57 +8,34 @@ import { getPageVisible } from "@/hooks/useBrowser";
 /* -------------------- CONFIGURATION -------------------- */
 
 const STORAGE_KEY = "messenger:notification-sounds";
-
 const MIN_SOUND_INTERVAL = 500;
+const MAX_AMPLITUDE = 0.18;
 
 const TONES = {
   chime: {
     label: "Chime",
-    notes: [
-      [660, 0, 0.15],
-      [880, 0.12, 0.25],
-    ],
+    notes: [[660, 0, 0.15], [880, 0.12, 0.25]],
   },
-
   pop: {
     label: "Pop",
-    notes: [
-      [520, 0, 0.08],
-      [780, 0.06, 0.1],
-    ],
+    notes: [[520, 0, 0.08], [780, 0.06, 0.1]],
   },
-
   digital: {
     label: "Digital",
-    notes: [
-      [880, 0, 0.07],
-      [660, 0.09, 0.07],
-      [1046, 0.18, 0.12],
-    ],
+    notes: [[880, 0, 0.07], [660, 0.09, 0.07], [1046, 0.18, 0.12]],
   },
-
   bell: {
     label: "Soft bell",
-    notes: [
-      [523.25, 0, 0.4],
-      [783.99, 0, 0.3],
-    ],
+    notes: [[523.25, 0, 0.4], [783.99, 0, 0.3]],
   },
-
   double: {
     label: "Double beep",
-    notes: [
-      [740, 0, 0.12],
-      [740, 0.18, 0.12],
-    ],
+    notes: [[740, 0, 0.12], [740, 0.18, 0.12]],
   },
 };
 
 export const SOUND_OPTIONS = Object.entries(TONES).map(
-  ([value, { label }]) => ({
-    value,
-    label,
-  })
+  ([value, { label }]) => ({ value, label })
 );
 
 const DEFAULT_PREFERENCES = Object.freeze({
@@ -69,42 +48,38 @@ const DEFAULT_PREFERENCES = Object.freeze({
 
 /* -------------------- PREFERENCES -------------------- */
 
-function sanitizePreferences(value = {}) {
-  const preferences = value ?? {};
+function sanitizePreferences(value) {
+  const {
+    enabled,
+    tone,
+    volume,
+    activeConversation,
+    mentionsOnly,
+  } = value ?? {};
 
   return {
     enabled:
-      typeof preferences.enabled === "boolean"
-        ? preferences.enabled
+      typeof enabled === "boolean"
+        ? enabled
         : DEFAULT_PREFERENCES.enabled,
 
-    tone: Object.hasOwn(TONES, preferences.tone)
-      ? preferences.tone
+    tone: Object.hasOwn(TONES, tone)
+      ? tone
       : DEFAULT_PREFERENCES.tone,
 
-    volume: Number.isFinite(preferences.volume)
-      ? Math.round(
-          Math.min(
-            100,
-            Math.max(0, preferences.volume)
-          )
-        )
+    volume: Number.isFinite(volume)
+      ? Math.round(Math.min(100, Math.max(0, volume)))
       : DEFAULT_PREFERENCES.volume,
 
-    activeConversation:
-      preferences.activeConversation === true,
-
-    mentionsOnly:
-      preferences.mentionsOnly === true,
+    activeConversation: activeConversation === true,
+    mentionsOnly: mentionsOnly === true,
   };
 }
 
 function loadPreferences() {
   try {
     return sanitizePreferences(
-      JSON.parse(
-        localStorage.getItem(STORAGE_KEY) || "{}"
-      )
+      JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}")
     );
   } catch {
     return { ...DEFAULT_PREFERENCES };
@@ -124,234 +99,172 @@ function savePreferences(preferences) {
 
 /* -------------------- STORE -------------------- */
 
-export const useNotificationSoundStore = create(
-  (set, get) => ({
-    ...DEFAULT_PREFERENCES,
+export const useNotificationSoundStore = create((set, get) => ({
+  ...DEFAULT_PREFERENCES,
+  hydrated: false,
 
-    hydrated: false,
-
-    hydrate() {
-      if (get().hydrated) return;
-
+  hydrate() {
+    if (!get().hydrated) {
       set({
         ...loadPreferences(),
         hydrated: true,
       });
-    },
+    }
+  },
 
-    updatePreferences(preferences) {
-      const current = get();
+  updatePreferences(preferences) {
+    const current = get();
+    const next = sanitizePreferences({
+      ...current,
+      ...preferences,
+    });
 
-      const next = sanitizePreferences({
-        ...current,
-        ...preferences,
-      });
+    const changed = Object.keys(next).some(
+      (key) => next[key] !== current[key]
+    );
 
-      if (
-        Object.keys(next).every(
-          (key) => next[key] === current[key]
-        )
-      ) {
-        return;
-      }
+    if (!changed) return;
 
-      set(next);
+    set(next);
+    savePreferences(next);
+  },
 
-      savePreferences(next);
-    },
-
-    resetPreferences() {
-      get().updatePreferences(DEFAULT_PREFERENCES);
-    },
-  })
-);
+  resetPreferences() {
+    get().updatePreferences(DEFAULT_PREFERENCES);
+  },
+}));
 
 /* -------------------- AUDIO CONTEXT -------------------- */
 
 let audioContext = null;
-let lastSoundAt = -Infinity;
 let resumeRequest = null;
+let lastSoundAt = -Infinity;
 
 function getAudioContext() {
-  if (typeof window === "undefined") {
-    return null;
+  if (typeof window === "undefined") return null;
+
+  if (audioContext && audioContext.state !== "closed") {
+    return audioContext;
   }
 
   const AudioContext =
-    window.AudioContext ||
-    window.webkitAudioContext;
+    window.AudioContext || window.webkitAudioContext;
 
-  if (!AudioContext) return null;
-
-  if (
-    !audioContext ||
-    audioContext.state === "closed"
-  ) {
-    audioContext = new AudioContext();
-  }
+  audioContext = AudioContext ? new AudioContext() : null;
 
   return audioContext;
 }
 
-function unlockAudio() {
+async function unlockAudio() {
   try {
     const context = getAudioContext();
 
-    if (!context) {
-      return Promise.resolve(false);
+    if (!context) return false;
+    if (context.state === "running") return true;
+
+    if (!resumeRequest) {
+      resumeRequest = context
+        .resume()
+        .then(() => context.state === "running")
+        .catch(() => false)
+        .finally(() => {
+          resumeRequest = null;
+        });
     }
 
-    if (context.state === "running") {
-      return Promise.resolve(true);
-    }
-
-    if (resumeRequest) {
-      return resumeRequest;
-    }
-
-    resumeRequest = context
-      .resume()
-      .then(() => context.state === "running")
-      .catch(() => false)
-      .finally(() => {
-        resumeRequest = null;
-      });
-
-    return resumeRequest;
+    return await resumeRequest;
   } catch {
-    return Promise.resolve(false);
+    return false;
   }
 }
 
 /* -------------------- INITIALISATION -------------------- */
 
 export function initializeNotificationSounds() {
-  if (typeof window === "undefined") {
-    return () => {};
-  }
+  if (typeof window === "undefined") return () => {};
 
   useNotificationSoundStore.getState().hydrate();
 
   let active = true;
 
   function handleInteraction(event) {
-    if (!active || !event.isTrusted) return;
-
     if (
-      !useNotificationSoundStore.getState().enabled
+      active &&
+      event.isTrusted &&
+      useNotificationSoundStore.getState().enabled
     ) {
-      return;
+      void unlockAudio();
     }
-
-    void unlockAudio();
   }
 
   function handleStorage(event) {
-    if (
-      event.key === STORAGE_KEY ||
-      event.key === null
-    ) {
-      useNotificationSoundStore.setState(
-        loadPreferences()
-      );
+    if (event.key === STORAGE_KEY || event.key === null) {
+      useNotificationSoundStore.setState(loadPreferences());
     }
   }
 
-  window.addEventListener(
-    "pointerdown",
-    handleInteraction,
-    { passive: true }
-  );
+  const listeners = [
+    ["pointerdown", handleInteraction, { passive: true }],
+    ["keydown", handleInteraction],
+    ["storage", handleStorage],
+  ];
 
-  window.addEventListener(
-    "keydown",
-    handleInteraction
-  );
-
-  window.addEventListener(
-    "storage",
-    handleStorage
-  );
+  for (const [event, handler, options] of listeners) {
+    window.addEventListener(event, handler, options);
+  }
 
   return () => {
     active = false;
 
-    window.removeEventListener(
-      "pointerdown",
-      handleInteraction
-    );
-
-    window.removeEventListener(
-      "keydown",
-      handleInteraction
-    );
-
-    window.removeEventListener(
-      "storage",
-      handleStorage
-    );
+    for (const [event, handler] of listeners) {
+      window.removeEventListener(event, handler);
+    }
   };
 }
 
 /* -------------------- TONE PLAYBACK -------------------- */
 
+function playNote(context, frequency, start, duration, amplitude) {
+  const oscillator = context.createOscillator();
+  const gain = context.createGain();
+  const end = start + duration;
+
+  oscillator.type = "sine";
+  oscillator.frequency.setValueAtTime(frequency, start);
+
+  gain.gain.setValueAtTime(0, start);
+  gain.gain.linearRampToValueAtTime(amplitude, start + 0.01);
+  gain.gain.exponentialRampToValueAtTime(0.0001, end);
+
+  oscillator.connect(gain);
+  gain.connect(context.destination);
+
+  oscillator.onended = () => {
+    oscillator.disconnect();
+    gain.disconnect();
+  };
+
+  oscillator.start(start);
+  oscillator.stop(end + 0.01);
+}
+
 function playTone(context, tone, volume) {
-  if (
-    !context ||
-    context.state !== "running" ||
-    volume <= 0
-  ) {
+  if (context?.state !== "running" || volume <= 0) {
     return false;
   }
 
-  const selected = TONES[tone] ?? TONES.chime;
-
+  const { notes } = TONES[tone] ?? TONES.chime;
   const startTime = context.currentTime + 0.01;
+  const amplitude = (volume / 100) * MAX_AMPLITUDE / notes.length;
 
-  // Keep notification tones at a comfortable level.
-  const amplitude =
-    (volume / 100) * 0.18 / selected.notes.length;
-
-  for (const [
-    frequency,
-    offset,
-    duration,
-  ] of selected.notes) {
-    const oscillator = context.createOscillator();
-    const gain = context.createGain();
-
-    const start = startTime + offset;
-    const end = start + duration;
-
-    oscillator.type = "sine";
-
-    oscillator.frequency.setValueAtTime(
+  for (const [frequency, offset, duration] of notes) {
+    playNote(
+      context,
       frequency,
-      start
+      startTime + offset,
+      duration,
+      amplitude
     );
-
-    gain.gain.setValueAtTime(0, start);
-
-    gain.gain.linearRampToValueAtTime(
-      amplitude,
-      start + 0.01
-    );
-
-    gain.gain.exponentialRampToValueAtTime(
-      0.0001,
-      end
-    );
-
-    oscillator.connect(gain);
-    gain.connect(context.destination);
-
-    oscillator.onended = () => {
-      oscillator.disconnect();
-      gain.disconnect();
-    };
-
-    oscillator.start(start);
-    oscillator.stop(end + 0.01);
   }
 
   return true;
@@ -361,18 +274,12 @@ function playTone(context, tone, volume) {
 
 export async function previewNotificationSound() {
   try {
-    const unlocked = await unlockAudio();
-
-    if (!unlocked) return false;
+    if (!(await unlockAudio())) return false;
 
     const { tone, volume } =
       useNotificationSoundStore.getState();
 
-    return playTone(
-      audioContext,
-      tone,
-      volume
-    );
+    return playTone(audioContext, tone, volume);
   } catch {
     return false;
   }
@@ -380,11 +287,12 @@ export async function previewNotificationSound() {
 
 /* -------------------- INCOMING MESSAGES -------------------- */
 
-export function playIncomingMessageSound({
+function canPlayIncomingSound({
   message,
   userId,
-  isActiveChat = false,
-  isGroup = false,
+  isActiveChat,
+  isGroup,
+  preferences,
 }) {
   if (
     !message?.id ||
@@ -395,62 +303,66 @@ export function playIncomingMessageSound({
     return false;
   }
 
-  const preferences =
-    useNotificationSoundStore.getState();
+  const {
+    hydrated,
+    enabled,
+    volume,
+    activeConversation,
+    mentionsOnly,
+  } = preferences;
 
-  if (
-    !preferences.hydrated ||
-    !preferences.enabled ||
-    preferences.volume === 0
-  ) {
+  if (!hydrated || !enabled || volume === 0) {
     return false;
   }
 
-  // Background notifications are handled by Web Push.
-  if (
-    !getPageVisible() ||
-    !document.hasFocus()
-  ) {
+  if (!getPageVisible() || !document.hasFocus()) {
     return false;
   }
 
-  if (
-    isActiveChat &&
-    !preferences.activeConversation
-  ) {
+  if (isActiveChat && !activeConversation) {
     return false;
   }
 
-  if (
-    isGroup &&
-    preferences.mentionsOnly
-  ) {
-    const mentioned =
+  if (isGroup && mentionsOnly) {
+    return (
       Array.isArray(message.mentions) &&
       message.mentions.some(
-        (mention) =>
-          mention?.user_id === userId
-      );
-
-    if (!mentioned) {
-      return false;
-    }
+        (mention) => mention?.user_id === userId
+      )
+    );
   }
 
-  // Do not queue sounds before the browser
-  // has granted audio playback.
+  return true;
+}
+
+export function playIncomingMessageSound({
+  message,
+  userId,
+  isActiveChat = false,
+  isGroup = false,
+}) {
+  const preferences = useNotificationSoundStore.getState();
+
   if (
-    !audioContext ||
-    audioContext.state !== "running"
+    !canPlayIncomingSound({
+      message,
+      userId,
+      isActiveChat,
+      isGroup,
+      preferences,
+    })
   ) {
+    return false;
+  }
+
+  // Never queue sounds before browser audio permission.
+  if (audioContext?.state !== "running") {
     return false;
   }
 
   const now = Date.now();
 
-  if (
-    now - lastSoundAt < MIN_SOUND_INTERVAL
-  ) {
+  if (now - lastSoundAt < MIN_SOUND_INTERVAL) {
     return false;
   }
 
@@ -461,9 +373,7 @@ export function playIncomingMessageSound({
       preferences.volume
     );
 
-    if (played) {
-      lastSoundAt = now;
-    }
+    if (played) lastSoundAt = now;
 
     return played;
   } catch {

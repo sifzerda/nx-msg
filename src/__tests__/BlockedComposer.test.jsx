@@ -1,5 +1,4 @@
 // src/__tests__/BlockedComposer.test.jsx
-
 /** @jest-environment jsdom */
 
 import {

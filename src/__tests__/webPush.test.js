@@ -1,6 +1,5 @@
-// src/__tests__/webPush.test.js
-
 /** @jest-environment node */
+// src/__tests__/webPush.test.js
 
 import {
   jest,

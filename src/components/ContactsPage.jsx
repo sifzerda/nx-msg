@@ -27,7 +27,7 @@ import {
 } from "lucide-react";
 
 import useContactStore from "@/store/useContactStore";
-import { searchUsers } from "@/lib/contacts";
+import { normalizeSearch, searchUsers } from "@/lib/contacts";
 import { startChat } from "@/lib/messages";
 
 /* -------------------- CONSTANTS -------------------- */
@@ -40,8 +40,39 @@ const MIN_QUERY_LENGTH = 2;
 const SEARCH_CACHE_TTL = 60_000;
 const MAX_SEARCH_CACHE_ENTRIES = 20;
 
-const BUTTON_CLASS =
-  "flex shrink-0 items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50";
+const BUTTON_CLASS = "flex shrink-0 items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50";
+
+const CONTACT_ACTIONS = {
+  add: {
+    icon: UserPlus,
+    label: "Add",
+    pendingLabel: "Adding...",
+    className:
+      "bg-accent text-accent-foreground hover:bg-accent-hover",
+    compact: false,
+  },
+
+  remove: {
+    icon: UserMinus,
+    label: "Remove",
+    pendingLabel: "Removing...",
+    className:
+      "bg-red-600/15 text-red-400 hover:bg-red-600/25",
+    compact: true,
+  },
+
+  message: {
+    icon: MessageCircle,
+    label: "Message",
+    pendingLabel: "Opening...",
+    className:
+      "bg-accent text-accent-foreground hover:bg-accent-hover",
+    compact: true,
+  },
+};
+
+const EXISTING_CONTACT_ACTIONS = ["message", "remove"];
+const NEW_CONTACT_ACTIONS = ["add"];
 
 /* -------------------- SEARCH HOOK -------------------- */
 
@@ -51,10 +82,8 @@ function useUserSearch() {
 
   const cacheRef = useRef(new Map());
 
-  const searchQuery = query.trim();
-
-  const canSearch =
-    searchQuery.length >= MIN_QUERY_LENGTH;
+  const searchQuery = normalizeSearch(query);
+  const canSearch = searchQuery.length >= MIN_QUERY_LENGTH;
 
   const currentSearch =
     canSearch && search?.query === searchQuery
@@ -64,47 +93,37 @@ function useUserSearch() {
   useEffect(() => {
     if (!canSearch) return;
 
-    let active = true;
-
     const cache = cacheRef.current;
+    const cached = cache.get(searchQuery);
+
+    // A valid cache entry needs no timer or network request.
+    if (cached?.expiresAt > Date.now()) {
+      cache.delete(searchQuery);
+      cache.set(searchQuery, cached);
+
+      return;
+    }
+
+    cache.delete(searchQuery);
+
+    const controller = new AbortController();
+    const { signal } = controller;
 
     const timer = setTimeout(async () => {
       try {
-        const cached = cache.get(searchQuery);
+        const results = await searchUsers(searchQuery, {
+          signal,
+        });
 
-        if (
-          cached &&
-          cached.expiresAt > Date.now()
-        ) {
-          // Move recently accessed entries to the end.
-          cache.delete(searchQuery);
-          cache.set(searchQuery, cached);
-
-          if (active) {
-            setSearch({
-              query: searchQuery,
-              results: cached.results,
-              error: "",
-            });
-          }
-
-          return;
-        }
-
-        cache.delete(searchQuery);
-
-        const results = await searchUsers(searchQuery);
-
-        if (!active) return;
+        if (signal.aborted) return;
 
         cache.set(searchQuery, {
           results,
           expiresAt: Date.now() + SEARCH_CACHE_TTL,
         });
 
-        while (cache.size > MAX_SEARCH_CACHE_ENTRIES) {
-          const oldestKey = cache.keys().next().value;
-          cache.delete(oldestKey);
+        if (cache.size > MAX_SEARCH_CACHE_ENTRIES) {
+          cache.delete(cache.keys().next().value);
         }
 
         setSearch({
@@ -113,26 +132,38 @@ function useUserSearch() {
           error: "",
         });
       } catch (error) {
-        if (!active) return;
+        if (signal.aborted) return;
 
         setSearch({
           query: searchQuery,
           results: EMPTY_RESULTS,
-          error:
-            error?.message || "Unable to search users.",
+          error: error?.message || "Unable to search users.",
         });
       }
     }, SEARCH_DELAY);
 
     return () => {
-      active = false;
       clearTimeout(timer);
+      controller.abort();
     };
   }, [searchQuery, canSearch]);
 
   function changeQuery(value) {
-    if (value.trim() !== searchQuery) {
-      setSearch(null);
+    const nextQuery = normalizeSearch(value);
+
+    if (nextQuery !== searchQuery) {
+      const cached = cacheRef.current.get(nextQuery);
+
+      setSearch(
+        nextQuery.length >= MIN_QUERY_LENGTH &&
+        cached?.expiresAt > Date.now()
+          ? {
+              query: nextQuery,
+              results: cached.results,
+              error: "",
+            }
+          : null
+      );
     }
 
     setQuery(value);
@@ -150,47 +181,81 @@ function useUserSearch() {
 
 /* -------------------- CONTACT CARD -------------------- */
 
+function ContactActionButton({
+  action,
+  userId,
+  name,
+  pending,
+  onAction,
+}) {
+  const config = CONTACT_ACTIONS[action];
+
+  const busy =
+    pending?.id === userId &&
+    pending.action === action;
+
+  const Icon = busy ? LoaderCircle : config.icon;
+
+  const label = busy
+    ? config.pendingLabel
+    : config.label;
+
+  return (
+    <button
+      type="button"
+      disabled={Boolean(pending)}
+      onClick={() => onAction(userId, action)}
+      aria-label={`${config.label} ${name}`}
+      aria-busy={busy}
+      title={`${config.label} ${name}`}
+      className={`${BUTTON_CLASS} ${config.className}`}
+    >
+      <Icon
+        size={16}
+        className={busy ? "animate-spin" : undefined}
+        aria-hidden="true"
+      />
+
+      <span className={config.compact ? "hidden sm:inline" : undefined}>
+        {label}
+      </span>
+    </button>
+  );
+}
+
 const ContactCard = memo(function ContactCard({
   user,
   isContact = false,
   pending,
   onAction,
 }) {
-  const disabled = Boolean(pending);
-
-  const isPending = pending?.id === user.id;
-
-  const adding =
-    isPending && pending.action === "add";
-
-  const removing =
-    isPending && pending.action === "remove";
-
-  const opening =
-    isPending && pending.action === "message";
-
   const name =
     user.display_name ||
     user.username ||
     "Unknown user";
 
+  const actions = isContact
+    ? EXISTING_CONTACT_ACTIONS
+    : NEW_CONTACT_ACTIONS;
+
   return (
-    <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-800 bg-gray-900 p-4">
+    <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface p-4">
       <div className="flex min-w-0 flex-1 items-center gap-3">
-        <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-gray-800">
+        <div className="flex size-12 shrink-0 items-center justify-center rounded-full bg-surface-secondary">
           <UserRound
             size={22}
-            className="text-gray-400"
+            className="text-muted"
+            aria-hidden="true"
           />
         </div>
 
         <div className="min-w-0">
-          <h3 className="truncate font-semibold text-white">
+          <h3 className="truncate font-semibold text-foreground">
             {name}
           </h3>
 
           {user.username && (
-            <p className="truncate text-sm text-gray-400">
+            <p className="truncate text-sm text-muted">
               @{user.username}
             </p>
           )}
@@ -198,78 +263,16 @@ const ContactCard = memo(function ContactCard({
       </div>
 
       <div className="flex shrink-0 items-center gap-2">
-        {isContact ? (
-          <>
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={() =>
-                onAction(user.id, "message")
-              }
-              aria-label={`Message ${name}`}
-              title={`Message ${name}`}
-              className={`${BUTTON_CLASS} bg-blue-600 text-white hover:bg-blue-500`}
-            >
-              {opening ? (
-                <LoaderCircle
-                  size={16}
-                  className="animate-spin"
-                />
-              ) : (
-                <MessageCircle size={16} />
-              )}
-
-              <span className="hidden sm:inline">
-                {opening ? "Opening..." : "Message"}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              disabled={disabled}
-              onClick={() =>
-                onAction(user.id, "remove")
-              }
-              aria-label={`Remove ${name}`}
-              title={`Remove ${name}`}
-              className={`${BUTTON_CLASS} bg-red-600/15 text-red-400 hover:bg-red-600/25`}
-            >
-              {removing ? (
-                <LoaderCircle
-                  size={16}
-                  className="animate-spin"
-                />
-              ) : (
-                <UserMinus size={16} />
-              )}
-
-              <span className="hidden sm:inline">
-                {removing ? "Removing..." : "Remove"}
-              </span>
-            </button>
-          </>
-        ) : (
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={() =>
-              onAction(user.id, "add")
-            }
-            aria-label={`Add ${name}`}
-            className={`${BUTTON_CLASS} bg-blue-600 text-white hover:bg-blue-500`}
-          >
-            {adding ? (
-              <LoaderCircle
-                size={16}
-                className="animate-spin"
-              />
-            ) : (
-              <UserPlus size={16} />
-            )}
-
-            {adding ? "Adding..." : "Add"}
-          </button>
-        )}
+        {actions.map((action) => (
+          <ContactActionButton
+            key={action}
+            action={action}
+            userId={user.id}
+            name={name}
+            pending={pending}
+            onAction={onAction}
+          />
+        ))}
       </div>
     </div>
   );
@@ -440,12 +443,10 @@ export default function ContactsPage() {
 
   const handleAction = useCallback(
     async (id, action) => {
-      if (!id || pendingRef.current) return;
-
       if (
-        action !== "add" &&
-        action !== "remove" &&
-        action !== "message"
+        !id ||
+        pendingRef.current ||
+        !Object.hasOwn(CONTACT_ACTIONS, action)
       ) {
         return;
       }
@@ -470,13 +471,9 @@ export default function ContactsPage() {
           return;
         }
 
-        const store = useContactStore.getState();
+        const { add, remove } = useContactStore.getState();
 
-        if (action === "add") {
-          await store.add(id);
-        } else {
-          await store.remove(id);
-        }
+        await (action === "add" ? add(id) : remove(id));
       } catch (error) {
         if (mountedRef.current) {
           setActionError(
