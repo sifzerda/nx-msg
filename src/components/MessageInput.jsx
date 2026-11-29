@@ -31,7 +31,12 @@ import {
   getMentionSuggestions,
   insertMention,
 } from "@/utils/messageUtils";
-import { isImageFile, normalizeFile } from "@/utils/fileUtils";
+
+import {
+  isImageFile,
+  normalizeFile,
+} from "@/utils/fileUtils";
+
 import { FILE_ACCEPT } from "@/constants/attachments";
 
 import {
@@ -42,11 +47,28 @@ import {
 import { ReplyPreview } from "./MessageReply";
 import AttachmentPreview from "./extras/AttachmentPreview";
 
+/* -------------------- CONSTANTS -------------------- */
+
+const EMPTY_MEMBERS = Object.freeze([]);
+
+const EMPTY_CURSOR = Object.freeze({
+  start: 0,
+  end: 0,
+});
+
+const EMPTY_MENTION = Object.freeze({
+  query: null,
+  index: 0,
+});
+
+const PICKER_BUTTON_CLASS =
+  "flex shrink-0 items-center justify-center rounded-xl p-2 transition-colors disabled:opacity-50 sm:p-2.5";
+
 /* -------------------- LAZY LOADING -------------------- */
 
 function PickerLoading({ label }) {
   return (
-    <div className="flex items-center justify-center gap-2 border-t border-gray-800 bg-gray-900 py-8 text-sm text-gray-400">
+    <div className="flex items-center justify-center gap-2 border-t border-border bg-surface py-8 text-sm text-muted">
       <LoaderCircle size={20} className="animate-spin" />
       Loading {label} picker...
     </div>
@@ -69,6 +91,13 @@ const EmojiPicker = dynamic(
   }
 );
 
+const PICKERS = {
+  [COMPOSER_PICKER.GIF]: GifPicker,
+  [COMPOSER_PICKER.EMOJI]: EmojiPicker,
+};
+
+/* -------------------- HELPERS -------------------- */
+
 async function prepareFile(file) {
   if (!isImageFile(file)) {
     return normalizeFile(file);
@@ -81,14 +110,33 @@ async function prepareFile(file) {
   return compressImage(file);
 }
 
-/* -------------------- HELPERS -------------------- */
-
 function getCursor(input) {
   return {
     start: input.selectionStart ?? input.value.length,
     end: input.selectionEnd ?? input.value.length,
   };
 }
+
+function sameMentionQuery(first, second) {
+  return (
+    first?.query === second?.query &&
+    first?.start === second?.start &&
+    first?.end === second?.end
+  );
+}
+
+function getPlaceholder(media, replyTo) {
+  if (media) return "Add a caption...";
+  if (replyTo) return "Type a reply...";
+
+  return "Type a message...";
+}
+
+function clearReply() {
+  useChatStore.getState().clearReply();
+}
+
+/* -------------------- PICKER BUTTON -------------------- */
 
 function PickerButton({
   label,
@@ -106,10 +154,11 @@ function PickerButton({
       title={label}
       aria-label={label}
       aria-expanded={expanded}
-      className={`flex shrink-0 items-center justify-center rounded-xl p-2 transition-colors disabled:opacity-50 sm:p-2.5 ${active
-        ? "bg-blue-600/20 text-blue-400"
-        : "text-gray-400 hover:bg-gray-800 hover:text-blue-400"
-        }`}
+      className={`${PICKER_BUTTON_CLASS} ${
+        active
+          ? "bg-accent/20 text-accent"
+          : "text-muted hover:bg-surface-secondary hover:text-accent"
+      }`}
     >
       {children}
     </button>
@@ -117,8 +166,6 @@ function PickerButton({
 }
 
 /* -------------------- MENTION SUGGESTIONS -------------------- */
-
-const EMPTY_MEMBERS = Object.freeze([]);
 
 const MentionSuggestions = memo(
   function MentionSuggestions({
@@ -128,13 +175,11 @@ const MentionSuggestions = memo(
     onSelect,
     onHighlight,
   }) {
-    if (!suggestions.length) {
-      return null;
-    }
+    if (!suggestions.length) return null;
 
     return (
-      <div className="mx-2 overflow-hidden rounded-xl border border-gray-700 bg-gray-900 shadow-xl sm:mx-4">
-        <div className="flex items-center gap-2 border-b border-gray-800 px-3 py-2 text-xs font-medium text-gray-400">
+      <div className="mx-2 overflow-hidden rounded-xl border border-border bg-surface shadow-xl sm:mx-4">
+        <div className="flex items-center gap-2 border-b border-border px-3 py-2 text-xs font-medium text-muted">
           <AtSign size={14} />
           Mention a member
         </div>
@@ -150,7 +195,8 @@ const MentionSuggestions = memo(
 
             const name =
               profile.display_name ||
-              profile.username;
+              profile.username ||
+              "Member";
 
             return (
               <button
@@ -160,21 +206,16 @@ const MentionSuggestions = memo(
                 role="option"
                 tabIndex={-1}
                 aria-selected={active}
-                onPointerMove={() =>
-                  onHighlight(index)
-                }
-                onMouseDown={(event) =>
-                  event.preventDefault()
-                }
-                onClick={() =>
-                  onSelect(profile)
-                }
-                className={`flex w-full min-w-0 items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors ${active
-                  ? "bg-blue-600/20 text-blue-300"
-                  : "text-gray-200 hover:bg-gray-800"
-                  }`}
+                onPointerMove={() => onHighlight(index)}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => onSelect(profile)}
+                className={`flex w-full min-w-0 items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors ${
+                  active
+                    ? "bg-accent/20 text-accent"
+                    : "text-foreground hover:bg-surface-secondary"
+                }`}
               >
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gray-700 text-sm font-semibold text-gray-200">
+                <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-surface-secondary text-sm font-semibold text-foreground">
                   {name.charAt(0).toUpperCase()}
                 </div>
 
@@ -183,21 +224,21 @@ const MentionSuggestions = memo(
                     {name}
                   </p>
 
-                  <p className="truncate text-xs text-gray-400">
+                  <p className="truncate text-xs text-muted">
                     @{profile.username}
                   </p>
                 </div>
 
                 <AtSign
                   size={15}
-                  className="shrink-0 text-gray-500"
+                  className="shrink-0 text-muted"
                 />
               </button>
             );
           })}
         </div>
 
-        <div className="hidden border-t border-gray-800 px-3 py-2 text-[11px] text-gray-500 sm:block">
+        <div className="hidden border-t border-border px-3 py-2 text-[11px] text-muted sm:block">
           ↑ ↓ Navigate · Enter Select · Esc Close
         </div>
       </div>
@@ -218,10 +259,12 @@ function MessageInput({
   const fileInputRef = useRef(null);
 
   const selectionIdRef = useRef(0);
+  const submittingRef = useRef(false);
+
   const textRef = useRef("");
   const textVersionRef = useRef(0);
 
-  const cursorRef = useRef({ start: 0, end: 0 });
+  const cursorRef = useRef(EMPTY_CURSOR);
   const pendingCursorRef = useRef(null);
 
   const [text, setText] = useState("");
@@ -230,31 +273,53 @@ function MessageInput({
   const [processing, setProcessing] = useState(false);
   const [attachmentError, setAttachmentError] = useState(null);
 
+  const [mention, setMention] = useState(EMPTY_MENTION);
+
   const mentionListId = useId();
 
-  const [mentionQuery, setMentionQuery] = useState(null);
-  const [activeMentionIndex, setActiveMentionIndex] = useState(0);
+  /* -------------------- STORE -------------------- */
 
-  const mentionSuggestions = useMemo(() => mentionQuery ? getMentionSuggestions(mentionMembers, mentionQuery.query) : EMPTY_MEMBERS, [mentionMembers, mentionQuery]);
-  const selectedMentionIndex = Math.min(activeMentionIndex, Math.max(0, mentionSuggestions.length - 1));
+  const sending = useChatStore((state) => state.sending);
+  const replyTo = useChatStore((state) => state.replyTo);
 
-  const sending = useChatStore((s) => s.sending);
-  const replyTo = useChatStore((s) => s.replyTo);
+  /* -------------------- DERIVED STATE -------------------- */
 
-  const attachment = media?.type === "file"
-    ? media.value
-    : null;
+  const attachment =
+    media?.type === "file" ? media.value : null;
 
-  const selectedGif = media?.type === "gif"
-    ? media.value
-    : null;
+  const selectedGif =
+    media?.type === "gif" ? media.value : null;
 
-  const gifPickerOpen = activePicker === COMPOSER_PICKER.GIF;
-  const emojiPickerOpen = activePicker === COMPOSER_PICKER.EMOJI;
+  const gifPickerOpen =
+    activePicker === COMPOSER_PICKER.GIF;
+
+  const emojiPickerOpen =
+    activePicker === COMPOSER_PICKER.EMOJI;
+
+  const ActivePicker = PICKERS[activePicker];
 
   const pickerDisabled = sending || processing;
 
+  const canMention = mentionMembers.length > 0;
+
+  const mentionSuggestions = useMemo(
+    () =>
+      mention.query
+        ? getMentionSuggestions(
+            mentionMembers,
+            mention.query.query
+          )
+        : EMPTY_MEMBERS,
+    [mentionMembers, mention.query]
+  );
+
+  const selectedMentionIndex = Math.min(
+    mention.index,
+    Math.max(0, mentionSuggestions.length - 1)
+  );
+
   const mentionsOpen =
+    canMention &&
     !activePicker &&
     !pickerDisabled &&
     mentionSuggestions.length > 0;
@@ -263,62 +328,69 @@ function MessageInput({
     !pickerDisabled &&
     Boolean(text.trim() || media);
 
-  const placeholder = media
-    ? "Add a caption..."
-    : replyTo
-      ? "Type a reply..."
-      : "Type a message...";
-
-  /* -------------------- MENTION DETECTION -------------------- */
+  /* -------------------- MENTION STATE -------------------- */
 
   const closeMentions = useCallback(() => {
-    setMentionQuery(null);
-    setActiveMentionIndex(0);
+    setMention(EMPTY_MENTION);
+  }, []);
+
+  const highlightMention = useCallback((index) => {
+    setMention((current) =>
+      current.index === index
+        ? current
+        : { ...current, index }
+    );
   }, []);
 
   const syncMentionQuery = useCallback(
     (input) => {
-      if (!input || !mentionMembers.length) {
+      if (!input || !canMention) {
         closeMentions();
         return;
       }
 
       const { start, end } = getCursor(input);
 
-      const next = getMentionQuery(
+      const query = getMentionQuery(
         input.value,
         start,
         end
       );
 
-      setMentionQuery((current) => {
-        if (
-          current?.query === next?.query &&
-          current?.start === next?.start &&
-          current?.end === next?.end
-        ) {
+      setMention((current) => {
+        if (sameMentionQuery(current.query, query)) {
           return current;
         }
 
-        return next;
+        return query
+          ? { query, index: 0 }
+          : EMPTY_MENTION;
       });
-
-      setActiveMentionIndex(0);
     },
-    [mentionMembers.length, closeMentions]
+    [canMention, closeMentions]
   );
 
-  /* -------------------- CURSOR -------------------- */
+  /* -------------------- CURSOR MANAGEMENT -------------------- */
 
   const rememberCursor = useCallback(() => {
     const input = inputRef.current;
 
-    if (!input) return;
+    if (input) {
+      cursorRef.current = getCursor(input);
+    }
+  }, []);
 
-    cursorRef.current = getCursor(input);
+  function handleSelection() {
+    rememberCursor();
 
-    syncMentionQuery(input);
-  }, [syncMentionQuery]);
+    if (
+      !activePicker &&
+      !pickerDisabled &&
+      pendingCursorRef.current === null
+    ) {
+      syncMentionQuery(inputRef.current);
+    }
+  }
 
   const focusInput = useCallback(() => {
     const input = inputRef.current;
@@ -340,8 +412,9 @@ function MessageInput({
 
     if (cursor === null) return;
 
-    pendingCursorRef.current = null;
     inputRef.current?.setSelectionRange(cursor, cursor);
+
+    pendingCursorRef.current = null;
   }, [text]);
 
   useEffect(() => {
@@ -361,7 +434,7 @@ function MessageInput({
       .getElementById(
         `${mentionListId}-${selectedMentionIndex}`
       )
-      ?.scrollIntoView({
+      ?.scrollIntoView?.({
         block: "nearest",
         inline: "nearest",
       });
@@ -369,9 +442,10 @@ function MessageInput({
     mentionsOpen,
     mentionListId,
     selectedMentionIndex,
+    mentionSuggestions,
   ]);
 
-  /* -------------------- TEXT -------------------- */
+  /* -------------------- TEXT MANAGEMENT -------------------- */
 
   const updateText = useCallback(
     (value) => {
@@ -384,26 +458,62 @@ function MessageInput({
     [onTyping]
   );
 
+  const applyInsertion = useCallback(
+    ({ text: value, cursor }) => {
+      cursorRef.current = {
+        start: cursor,
+        end: cursor,
+      };
+
+      pendingCursorRef.current = cursor;
+
+      updateText(value);
+    },
+    [updateText]
+  );
+
+  function handleChange(event) {
+    const input = event.target;
+
+    cursorRef.current = getCursor(input);
+    pendingCursorRef.current = null;
+
+    updateText(input.value);
+
+    if (activePicker || pickerDisabled) {
+      closeMentions();
+    } else {
+      syncMentionQuery(input);
+    }
+  }
+
+  function handleBlur() {
+    rememberCursor();
+    closeMentions();
+    onStopTyping?.();
+  }
+
   /* -------------------- MENTION INSERTION -------------------- */
 
   const selectMention = useCallback(
     (profile) => {
       if (
         !profile?.username ||
-        useChatStore.getState().sending
+        useChatStore.getState().sending ||
+        submittingRef.current
       ) {
         return;
       }
 
       const { start, end } = cursorRef.current;
 
-      const currentQuery = getMentionQuery(
+      const query = getMentionQuery(
         textRef.current,
         start,
         end
       );
 
-      if (!currentQuery) {
+      if (!query) {
         closeMentions();
         return;
       }
@@ -411,46 +521,19 @@ function MessageInput({
       const result = insertMention(
         textRef.current,
         profile.username,
-        currentQuery,
+        query,
         MAX_MESSAGE_LENGTH
       );
 
       if (!result) return;
 
-      cursorRef.current = {
-        start: result.cursor,
-        end: result.cursor,
-      };
-
-      pendingCursorRef.current = result.cursor;
-
-      updateText(result.text);
-
+      applyInsertion(result);
       closeMentions();
 
       inputRef.current?.focus();
     },
-    [updateText, closeMentions]
+    [applyInsertion, closeMentions]
   );
-
-  function handleChange(event) {
-    cursorRef.current = getCursor(event.target);
-    pendingCursorRef.current = null;
-
-    updateText(event.target.value);
-    syncMentionQuery(event.target);
-  }
-
-  function handleBlur() {
-    const input = inputRef.current;
-
-    if (input) {
-      cursorRef.current = getCursor(input);
-    }
-
-    closeMentions();
-    onStopTyping?.();
-  }
 
   /* -------------------- PICKERS -------------------- */
 
@@ -460,8 +543,10 @@ function MessageInput({
   }, [focusInput]);
 
   function togglePicker(picker) {
-    if (pickerDisabled) return;
+    if (pickerDisabled || submittingRef.current) return;
+
     closeMentions();
+
     if (activePicker === picker) {
       closePicker();
       return;
@@ -476,7 +561,12 @@ function MessageInput({
 
   const selectEmoji = useCallback(
     (emoji) => {
-      if (useChatStore.getState().sending) return;
+      if (
+        useChatStore.getState().sending ||
+        submittingRef.current
+      ) {
+        return;
+      }
 
       const { start, end } = cursorRef.current;
 
@@ -490,19 +580,13 @@ function MessageInput({
 
       if (!result.inserted) return;
 
-      cursorRef.current = {
-        start: result.cursor,
-        end: result.cursor,
-      };
-
-      pendingCursorRef.current = result.cursor;
-
-      updateText(result.text);
+      applyInsertion(result);
+      closeMentions();
     },
-    [updateText]
+    [applyInsertion, closeMentions]
   );
 
-  /* -------------------- MEDIA -------------------- */
+  /* -------------------- MEDIA MANAGEMENT -------------------- */
 
   const replaceMedia = useCallback(
     (nextMedia) => {
@@ -513,14 +597,19 @@ function MessageInput({
       setAttachmentError(null);
       setActivePicker(null);
 
+      closeMentions();
       focusInput();
     },
-    [focusInput]
+    [closeMentions, focusInput]
   );
 
   const selectGif = useCallback(
     (gif) => {
-      if (!gif?.id || useChatStore.getState().sending) {
+      if (
+        !gif?.id ||
+        useChatStore.getState().sending ||
+        submittingRef.current
+      ) {
         return;
       }
 
@@ -533,15 +622,22 @@ function MessageInput({
   );
 
   const removeMedia = useCallback(() => {
-    if (useChatStore.getState().sending) return;
+    if (
+      useChatStore.getState().sending ||
+      submittingRef.current
+    ) {
+      return;
+    }
 
     replaceMedia(null);
   }, [replaceMedia]);
 
   function openFilePicker() {
-    if (pickerDisabled) return;
+    if (pickerDisabled || submittingRef.current) return;
+
     closeMentions();
     setActivePicker(null);
+
     fileInputRef.current?.click();
   }
 
@@ -550,7 +646,11 @@ function MessageInput({
 
     event.target.value = "";
 
-    if (!file || useChatStore.getState().sending) {
+    if (
+      !file ||
+      useChatStore.getState().sending ||
+      submittingRef.current
+    ) {
       return;
     }
 
@@ -559,6 +659,8 @@ function MessageInput({
     setProcessing(true);
     setAttachmentError(null);
 
+    closeMentions();
+
     try {
       const processedFile = await prepareFile(file);
 
@@ -566,17 +668,15 @@ function MessageInput({
         return;
       }
 
-      setMedia({
+      replaceMedia({
         type: "file",
         value: processedFile,
       });
-
-      setActivePicker(null);
-      focusInput();
     } catch (error) {
       if (selectionId === selectionIdRef.current) {
         setAttachmentError(
-          error?.message || "Unable to process attachment"
+          error?.message ||
+            "Unable to process attachment"
         );
       }
     } finally {
@@ -588,10 +688,6 @@ function MessageInput({
 
   /* -------------------- KEYBOARD -------------------- */
 
-  function clearReply() {
-    useChatStore.getState().clearReply();
-  }
-
   function handleKeyDown(event) {
     if (
       event.nativeEvent.isComposing ||
@@ -600,34 +696,26 @@ function MessageInput({
       return;
     }
 
+    const { key } = event;
+
     if (
       mentionsOpen &&
       event.target === inputRef.current
     ) {
-      const count = mentionSuggestions.length;
-
-      if (event.key === "ArrowDown") {
+      if (key === "ArrowDown" || key === "ArrowUp") {
         event.preventDefault();
 
-        setActiveMentionIndex(
-          (selectedMentionIndex + 1) % count
+        const count = mentionSuggestions.length;
+        const direction = key === "ArrowDown" ? 1 : -1;
+
+        highlightMention(
+          (selectedMentionIndex + direction + count) % count
         );
 
         return;
       }
 
-      if (event.key === "ArrowUp") {
-        event.preventDefault();
-
-        setActiveMentionIndex(
-          (selectedMentionIndex - 1 + count) %
-          count
-        );
-
-        return;
-      }
-
-      if (event.key === "Enter") {
+      if (key === "Enter") {
         event.preventDefault();
 
         selectMention(
@@ -637,16 +725,14 @@ function MessageInput({
         return;
       }
 
-      if (event.key === "Escape") {
+      if (key === "Escape") {
         event.preventDefault();
-
         closeMentions();
-
         return;
       }
     }
 
-    if (event.key !== "Escape") return;
+    if (key !== "Escape") return;
 
     if (activePicker) {
       event.preventDefault();
@@ -668,63 +754,73 @@ function MessageInput({
   async function handleSubmit(event) {
     event.preventDefault();
 
-    if (!canSend || useChatStore.getState().sending) {
+    if (
+      !canSend ||
+      submittingRef.current ||
+      useChatStore.getState().sending
+    ) {
       return;
     }
+
+    submittingRef.current = true;
 
     const submittedText = textRef.current;
     const submittedVersion = textVersionRef.current;
     const submittedMedia = media;
 
+    closeMentions();
     setActivePicker(null);
-    onStopTyping?.();
 
-    const success = await useChatStore.getState().send(
-      submittedText.trim(),
-      attachment,
-      userId,
-      selectedGif?.id ?? null
-    );
+    try {
+      onStopTyping?.();
 
-    if (!success) return;
+      const success = await useChatStore.getState().send(
+        submittedText.trim(),
+        attachment,
+        userId,
+        selectedGif?.id ?? null
+      );
 
-    // Preserve text edited while sending, even if
-    // the user eventually enters the same text again.
+      if (!success) return;
 
-    if (textVersionRef.current === submittedVersion) {
-      textRef.current = "";
-      textVersionRef.current += 1;
+      // Preserve any text entered while sending.
+      if (textVersionRef.current === submittedVersion) {
+        textRef.current = "";
+        textVersionRef.current += 1;
 
-      cursorRef.current = { start: 0, end: 0 };
-      pendingCursorRef.current = null;
+        cursorRef.current = EMPTY_CURSOR;
+        pendingCursorRef.current = null;
 
-      setText("");
+        setText("");
+        closeMentions();
+      }
+
+      setMedia((current) =>
+        current === submittedMedia ? null : current
+      );
+
+      setAttachmentError(null);
+    } catch (error) {
+      setAttachmentError(
+        error?.message || "Unable to send message"
+      );
+    } finally {
+      submittingRef.current = false;
     }
-
-    setMedia((current) =>
-      current === submittedMedia ? null : current
-    );
-
-    setAttachmentError(null);
   }
 
   /* -------------------- RENDER -------------------- */
 
   return (
     <div
-      className="w-full min-w-0 shrink-0 bg-gray-950"
+      className="w-full min-w-0 shrink-0 bg-background"
       onKeyDown={handleKeyDown}
     >
-      {gifPickerOpen && (
-        <GifPicker
-          onSelect={selectGif}
-          onClose={closePicker}
-        />
-      )}
-
-      {emojiPickerOpen && (
-        <EmojiPicker
-          onSelect={selectEmoji}
+      {ActivePicker && (
+        <ActivePicker
+          onSelect={
+            gifPickerOpen ? selectGif : selectEmoji
+          }
           onClose={closePicker}
         />
       )}
@@ -736,7 +832,10 @@ function MessageInput({
       />
 
       {attachmentError && (
-        <p role="alert" className="px-4 py-2 text-sm text-red-400">
+        <p
+          role="alert"
+          className="px-4 py-2 text-sm text-red-400"
+        >
           {attachmentError}
         </p>
       )}
@@ -756,7 +855,7 @@ function MessageInput({
           suggestions={mentionSuggestions}
           activeIndex={selectedMentionIndex}
           onSelect={selectMention}
-          onHighlight={setActiveMentionIndex}
+          onHighlight={highlightMention}
         />
       )}
 
@@ -820,46 +919,36 @@ function MessageInput({
           type="text"
           value={text}
           onChange={handleChange}
-          onSelect={rememberCursor}
-          onFocus={rememberCursor}
+          onSelect={handleSelection}
+          onFocus={handleSelection}
           onBlur={handleBlur}
-          placeholder={placeholder}
+          placeholder={getPlaceholder(media, replyTo)}
           maxLength={MAX_MESSAGE_LENGTH}
           autoComplete="off"
-          role={
-            mentionMembers.length
-              ? "combobox"
-              : undefined
-          }
+          role={canMention ? "combobox" : undefined}
           aria-label="Message"
           aria-autocomplete={
-            mentionMembers.length
-              ? "list"
-              : undefined
+            canMention ? "list" : undefined
           }
           aria-expanded={
-            mentionMembers.length
-              ? mentionsOpen
-              : undefined
+            canMention ? mentionsOpen : undefined
           }
           aria-controls={
-            mentionsOpen
-              ? mentionListId
-              : undefined
+            mentionsOpen ? mentionListId : undefined
           }
           aria-activedescendant={
             mentionsOpen
               ? `${mentionListId}-${selectedMentionIndex}`
               : undefined
           }
-          className="block min-w-0 flex-1 rounded-xl border border-gray-700 bg-gray-800 px-3 py-3 text-white placeholder-gray-400 outline-none transition-colors focus:border-blue-500 sm:px-4"
+          className="block min-w-0 flex-1 rounded-xl border border-border bg-surface-secondary px-3 py-3 text-foreground placeholder:text-muted outline-none transition-colors focus:border-accent sm:px-4"
         />
 
         <button
           type="submit"
           disabled={!canSend}
           aria-label="Send message"
-          className="flex shrink-0 items-center justify-center rounded-xl bg-blue-600 p-3 text-white transition-colors hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
+          className="flex shrink-0 items-center justify-center rounded-xl bg-accent p-3 text-accent-foreground transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
         >
           {sending ? (
             <LoaderCircle
