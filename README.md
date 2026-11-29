@@ -128,3 +128,21 @@ Distributed under the MIT License. See LICENSE.txt for more information.
 ## Project Status
 
 This project is incomplete and requires further development. 
+
+## Dev
+
+### Testing
+
+```bash
+# run one test
+npx jest MessageReactions.test --runInBand
+
+# run multiple tests
+npx jest MessageBubble.test MessageReactions.test MessageReply.test --runInBand
+
+# run all tests
+npx jest --runInBand
+```
+
+
+

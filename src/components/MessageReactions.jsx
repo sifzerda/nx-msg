@@ -17,6 +17,7 @@ import {
 } from "@/constants/messages";
 
 const EMPTY_GROUPS = Object.freeze([]);
+const ALLOWED_REACTIONS = new Set(QUICK_REACTIONS);
 
 /* -------------------- REACTION GROUPING -------------------- */
 
@@ -26,28 +27,82 @@ export function groupReactions(reactions, userId) {
   const groups = new Map();
 
   for (const { emoji, user_id } of reactions) {
-    let group = groups.get(emoji);
+    if (!ALLOWED_REACTIONS.has(emoji)) continue;
 
-    if (!group) {
-      group = {
+    const group = groups.get(emoji);
+
+    if (group) {
+      group.count++;
+      group.selected ||= user_id === userId;
+    } else {
+      groups.set(emoji, {
         emoji,
-        count: 0,
-        selected: false,
-      };
-
-      groups.set(emoji, group);
-    }
-
-    group.count += 1;
-
-    if (user_id === userId) {
-      group.selected = true;
+        count: 1,
+        selected: user_id === userId,
+      });
     }
   }
 
-  return QUICK_REACTIONS
-    .map((emoji) => groups.get(emoji))
-    .filter(Boolean);
+  if (!groups.size) return EMPTY_GROUPS;
+
+  const result = [];
+
+  for (const emoji of QUICK_REACTIONS) {
+    const group = groups.get(emoji);
+
+    if (group) {
+      result.push(group);
+    }
+  }
+
+  return result;
+}
+
+/* -------------------- REACTION OPTIONS -------------------- */
+
+function ReactionOptions({
+  isOwn,
+  groups,
+  onSelect,
+}) {
+  const selected = new Set();
+
+  for (const group of groups) {
+    if (group.selected) {
+      selected.add(group.emoji);
+    }
+  }
+
+  return (
+    <div
+      role="group"
+      aria-label="Choose reaction"
+      className={`absolute bottom-full z-30 mb-2 grid w-max max-w-[180px] grid-cols-4 gap-1 rounded-2xl border border-gray-700 bg-gray-900 p-2 shadow-xl sm:max-w-none sm:grid-cols-7 ${
+        isOwn ? "right-0" : "left-0"
+      }`}
+    >
+      {QUICK_REACTIONS.map((emoji) => {
+        const active = selected.has(emoji);
+        const label = REACTION_LABELS[emoji];
+
+        return (
+          <button
+            key={emoji}
+            type="button"
+            onClick={() => onSelect(emoji)}
+            title={label}
+            aria-label={label}
+            aria-pressed={active}
+            className={`flex h-9 w-9 items-center justify-center rounded-xl text-xl transition-transform hover:scale-110 hover:bg-gray-700 ${
+              active ? "bg-blue-600/30" : ""
+            }`}
+          >
+            {emoji}
+          </button>
+        );
+      })}
+    </div>
+  );
 }
 
 /* -------------------- REACTION PICKER -------------------- */
@@ -110,36 +165,11 @@ export const ReactionPicker = memo(function ReactionPicker({
       </button>
 
       {open && (
-        <div
-          role="group"
-          aria-label="Choose reaction"
-          className={`absolute bottom-full z-30 mb-2 grid w-max max-w-[180px] grid-cols-4 gap-1 rounded-2xl border border-gray-700 bg-gray-900 p-2 shadow-xl sm:max-w-none sm:grid-cols-7 ${
-            isOwn ? "right-0" : "left-0"
-          }`}
-        >
-          {QUICK_REACTIONS.map((emoji) => {
-            const selected = groups.some(
-              (group) =>
-                group.emoji === emoji && group.selected
-            );
-
-            return (
-              <button
-                key={emoji}
-                type="button"
-                onClick={() => handleSelect(emoji)}
-                title={REACTION_LABELS[emoji]}
-                aria-label={REACTION_LABELS[emoji]}
-                aria-pressed={selected}
-                className={`flex h-9 w-9 items-center justify-center rounded-xl text-xl transition-transform hover:scale-110 hover:bg-gray-700 ${
-                  selected ? "bg-blue-600/30" : ""
-                }`}
-              >
-                {emoji}
-              </button>
-            );
-          })}
-        </div>
+        <ReactionOptions
+          isOwn={isOwn}
+          groups={groups}
+          onSelect={handleSelect}
+        />
       )}
     </div>
   );
@@ -162,36 +192,40 @@ function MessageReactions({
         isOwn ? "justify-end" : "justify-start"
       }`}
     >
-      {groups.map(({ emoji, count, selected }) => (
-        <button
-          key={emoji}
-          type="button"
-          disabled={!interactive}
-          onClick={() => onToggle?.(emoji)}
-          aria-pressed={selected}
-          aria-label={`${REACTION_LABELS[emoji]}, ${count} ${
-            count === 1 ? "reaction" : "reactions"
-          }`}
-          title={
-            interactive
-              ? selected
-                ? "Remove your reaction"
-                : "Add reaction"
-              : REACTION_LABELS[emoji]
-          }
-          className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition-colors disabled:cursor-default ${
-            selected
-              ? "border-blue-500 bg-blue-600/20 text-blue-200"
-              : "border-gray-700 bg-gray-800 text-gray-300 enabled:hover:border-gray-500"
-          }`}
-        >
-          <span className="text-sm">{emoji}</span>
+      {groups.map(({ emoji, count, selected }) => {
+        const label = REACTION_LABELS[emoji];
 
-          <span className="font-medium tabular-nums">
-            {count}
-          </span>
-        </button>
-      ))}
+        const title = !interactive
+          ? label
+          : selected
+            ? "Remove your reaction"
+            : "Add reaction";
+
+        return (
+          <button
+            key={emoji}
+            type="button"
+            disabled={!interactive}
+            onClick={() => onToggle?.(emoji)}
+            aria-pressed={selected}
+            aria-label={`${label}, ${count} ${
+              count === 1 ? "reaction" : "reactions"
+            }`}
+            title={title}
+            className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition-colors disabled:cursor-default ${
+              selected
+                ? "border-blue-500 bg-blue-600/20 text-blue-200"
+                : "border-gray-700 bg-gray-800 text-gray-300 enabled:hover:border-gray-500"
+            }`}
+          >
+            <span className="text-sm">{emoji}</span>
+
+            <span className="font-medium tabular-nums">
+              {count}
+            </span>
+          </button>
+        );
+      })}
     </div>
   );
 }
