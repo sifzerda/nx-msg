@@ -1,108 +1,145 @@
 // src/lib/contacts.js
 
 import { createClient } from "@/lib/supabase/client";
+import { isUuid } from "@/utils/validation";
 
 const supabase = createClient();
 
-export async function searchUsers(query) {
-  const search = query.trim();
+const PROFILE_COLUMNS = "id, username, display_name, avatar_url";
 
-  if (search.length < 2) return [];
+const MIN_SEARCH_LENGTH = 2;
+const MAX_SEARCH_LENGTH = 100;
+const SEARCH_LIMIT = 20;
 
+/* -------------------- HELPERS -------------------- */
+
+function validateContactId(contactId) {
+  if (!isUuid(contactId)) {
+    throw new Error("Invalid contact ID.");
+  }
+}
+
+export function normalizeSearch(query) {
+  if (typeof query !== "string") return "";
+
+  return query
+    .trim()
+    .slice(0, MAX_SEARCH_LENGTH)
+    .replace(/[%_,()."\\]/g, "")
+    .trim();
+}
+
+async function requireUserId() {
   const {
     data: { user },
-    error: authError,
+    error,
   } = await supabase.auth.getUser();
 
-  if (authError || !user) {
+  if (error || !user?.id) {
     throw new Error("Not authenticated");
   }
 
-  const { data, error } = await supabase
+  return user.id;
+}
+
+async function requireContactUser(contactId) {
+  validateContactId(contactId);
+  return requireUserId();
+}
+
+/* -------------------- SEARCH -------------------- */
+
+export async function searchUsers(query, { signal } = {}) {
+  const search = normalizeSearch(query);
+
+  if (search.length < MIN_SEARCH_LENGTH) {
+    return [];
+  }
+
+  signal?.throwIfAborted();
+
+  const userId = await requireUserId();
+
+  signal?.throwIfAborted();
+
+  let request = supabase
     .from("profiles")
-    .select("id, username, display_name, avatar_url")
+    .select(PROFILE_COLUMNS)
     .or(
-      `username.ilike.%${search.replace(/[%_,().]/g, "")}%,display_name.ilike.%${search.replace(/[%_,().]/g, "")}%`
+      `username.ilike.%${search}%,display_name.ilike.%${search}%`
     )
-    .neq("id", user.id)
-    .limit(20);
+    .neq("id", userId)
+    .order("username", { ascending: true })
+    .order("id", { ascending: true })
+    .limit(SEARCH_LIMIT);
+
+  if (signal) {
+    request = request.abortSignal(signal);
+  }
+
+  const { data, error } = await request;
+
+  signal?.throwIfAborted();
 
   if (error) throw error;
 
   return data ?? [];
 }
 
-export async function getContacts() {
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
+/* -------------------- CONTACTS -------------------- */
 
-  if (authError || !user) {
-    throw new Error("Not authenticated");
-  }
+export async function getContacts() {
+  const userId = await requireUserId();
 
   const { data, error } = await supabase
     .from("contacts")
     .select(`
       id,
-      contact_id,
       profiles!contacts_contact_id_fkey (
-        id,
-        username,
-        display_name,
-        avatar_url
+        ${PROFILE_COLUMNS}
       )
     `)
-    .eq("user_id", user.id)
+    .eq("user_id", userId)
     .order("created_at", { ascending: false });
 
   if (error) throw error;
 
-  return (data ?? []).map((contact) => ({
-    ...contact.profiles,
-    relationId: contact.id,
-  }));
+  return (data ?? [])
+    .filter((row) => row.profiles)
+    .map(({ id, profiles }) => ({
+      ...profiles,
+      relationId: id,
+    }));
 }
 
+/* -------------------- ADD CONTACT -------------------- */
+
 export async function addContact(contactId) {
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
+  const userId = await requireContactUser(contactId);
 
-  if (authError || !user) {
-    throw new Error("Not authenticated");
-  }
-
-  if (user.id === contactId) {
+  if (userId.toLowerCase() === contactId.toLowerCase()) {
     throw new Error("You cannot add yourself");
   }
 
   const { error } = await supabase
     .from("contacts")
     .insert({
-      user_id: user.id,
+      user_id: userId,
       contact_id: contactId,
     });
 
   if (error) throw error;
 }
 
-export async function removeContact(contactId) {
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
+/* -------------------- REMOVE CONTACT -------------------- */
 
-  if (authError || !user) {
-    throw new Error("Not authenticated");
-  }
+export async function removeContact(contactId) {
+  const userId = await requireContactUser(contactId);
 
   const { error } = await supabase
     .from("contacts")
     .delete()
-    .eq("user_id", user.id)
+    .eq("user_id", userId)
     .eq("contact_id", contactId);
 
   if (error) throw error;

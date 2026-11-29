@@ -3,324 +3,246 @@
 import { create } from "zustand";
 
 import {
-    isPushSupported,
-    restorePushNotifications,
-    enablePushNotifications,
-    disablePushNotifications,
+  isPushSupported,
+  restorePushNotifications,
+  enablePushNotifications,
+  disablePushNotifications,
 } from "@/lib/pushClient";
 
-/* -------------------- STATE -------------------- */
-
 const INITIAL_STATE = {
-    userId: null,
+  userId: null,
 
-    supported: false,
-    initialized: false,
-    checking: false,
-    loading: false,
+  supported: false,
+  initialized: false,
+  checking: false,
+  loading: false,
 
-    preference: false,
-    enabled: false,
+  preference: false,
+  enabled: false,
 
-    error: null,
-    warning: null,
+  error: null,
+  warning: null,
 
-    signingOut: false,
+  signingOut: false,
 };
 
 let generation = 0;
 let activeRequest = null;
 
-function getErrorMessage(error, fallback) {
-    return error?.message || fallback;
-}
+const usePushStore = create((set, get) => {
+  function runOperation(
+    operation,
+    {
+      fallback,
+      busyKey = "loading",
+      initialState = {},
+    }
+  ) {
+    const current = generation;
 
-/* -------------------- STORE -------------------- */
+    let resolve;
+    let reject;
 
-const usePushStore = create((set, get) => ({
+    const result = new Promise((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+
+    const request = result
+      .then((value) => {
+        if (current !== generation) {
+          return false;
+        }
+
+        set({
+          initialized: true,
+          enabled: value.enabled === true,
+          preference: value.preference === true,
+          warning: value.warning || null,
+        });
+
+        return true;
+      })
+      .catch((error) => {
+        if (current === generation) {
+          set({
+            error: error?.message || fallback,
+          });
+        }
+
+        return false;
+      })
+      .finally(() => {
+        if (activeRequest === request) {
+          activeRequest = null;
+        }
+
+        if (current === generation) {
+          set({ [busyKey]: false });
+        }
+      });
+
+    activeRequest = request;
+
+    set({
+      ...initialState,
+      [busyKey]: true,
+      error: null,
+      warning: null,
+    });
+
+    try {
+      if (
+        current !== generation ||
+        get().signingOut
+      ) {
+        throw new Error(
+          "Notification operation cancelled"
+        );
+      }
+
+      // Preserve browser user activation.
+      resolve(operation());
+    } catch (error) {
+      reject(error);
+    }
+
+    return request;
+  }
+
+  function canMutate() {
+    const state = get();
+
+    return (
+      Boolean(state.userId) &&
+      state.supported &&
+      !state.checking &&
+      !state.loading &&
+      !state.signingOut &&
+      !activeRequest
+    );
+  }
+
+  function initialize(userId, { force = false } = {}) {
+    const state = get();
+
+    if (!userId || state.signingOut) {
+      return Promise.resolve(false);
+    }
+
+    if (
+      state.userId &&
+      state.userId !== userId
+    ) {
+      return Promise.resolve(false);
+    }
+
+    if (activeRequest) {
+      return state.userId === userId
+        ? activeRequest
+        : Promise.resolve(false);
+    }
+
+    const sameUser = state.userId === userId;
+
+    if (
+      sameUser &&
+      state.initialized &&
+      !force
+    ) {
+      return Promise.resolve(true);
+    }
+
+    generation++;
+
+    const supported = isPushSupported();
+
+    if (!supported) {
+      set({
+        ...INITIAL_STATE,
+        userId,
+        initialized: true,
+      });
+
+      return Promise.resolve(true);
+    }
+
+    return runOperation(
+      () => restorePushNotifications(userId),
+      {
+        fallback: "Failed to restore notifications",
+        busyKey: "checking",
+
+        initialState: {
+          ...(sameUser ? {} : INITIAL_STATE),
+          userId,
+          supported: true,
+        },
+      }
+    );
+  }
+
+  function enable() {
+    if (!canMutate()) {
+      return Promise.resolve(false);
+    }
+
+    return runOperation(
+      enablePushNotifications,
+      {
+        fallback: "Failed to enable notifications",
+      }
+    );
+  }
+
+  function disable() {
+    if (!canMutate()) {
+      return Promise.resolve(false);
+    }
+
+    const { userId } = get();
+
+    return runOperation(
+      () => disablePushNotifications(userId),
+      {
+        fallback: "Failed to disable notifications",
+      }
+    );
+  }
+
+  async function prepareForLogout() {
+    set({ signingOut: true });
+
+    if (activeRequest) {
+      await activeRequest;
+    }
+  }
+
+  return {
     ...INITIAL_STATE,
 
-    /* -------------------- INITIALIZE -------------------- */
+    initialize,
+    enable,
+    disable,
+    prepareForLogout,
 
-    initialize: (userId, { force = false } = {}) => {
-        if (!userId) {
-            return Promise.resolve(false);
-        }
+    refresh: () =>
+      initialize(get().userId, { force: true }),
 
-        const state = get();
+    clearError: () =>
+      set({
+        error: null,
+        warning: null,
+      }),
 
-        if (state.signingOut) {
-            return Promise.resolve(false);
-        }
-
-        if (activeRequest) {
-            if (state.userId === userId) {
-                return activeRequest;
-            }
-
-            return activeRequest.then(() =>
-                get().initialize(userId, { force })
-            );
-        }
-
-        if (
-            !force &&
-            state.initialized &&
-            state.userId === userId
-        ) {
-            return Promise.resolve(true);
-        }
-
-        const currentGeneration = ++generation;
-
-        const supported = isPushSupported();
-
-        const isCurrent = () =>
-            currentGeneration === generation;
-
-        if (!supported) {
-            set({
-                ...INITIAL_STATE,
-                userId,
-                supported: false,
-                initialized: true,
-            });
-
-            return Promise.resolve(true);
-        }
-
-        const request = Promise.resolve().then(async () => {
-            try {
-                if (!isCurrent()) return false;
-
-                const result =
-                    await restorePushNotifications(userId);
-
-                if (!isCurrent()) return false;
-
-                set({
-                    preference: result.preference,
-                    enabled: result.enabled,
-                    initialized: true,
-                });
-
-                return true;
-
-            } catch (error) {
-                if (isCurrent()) {
-                    set({
-                        error: getErrorMessage(
-                            error,
-                            "Failed to restore notifications"
-                        ),
-                    });
-                }
-
-                return false;
-
-            } finally {
-                if (activeRequest === request) {
-                    activeRequest = null;
-                }
-
-                if (isCurrent()) {
-                    set({ checking: false });
-                }
-            }
-        });
-
-        activeRequest = request;
-
-        set({
-            ...INITIAL_STATE,
-            userId,
-            supported: true,
-            checking: true,
-        });
-
-        return request;
-    },
-
-    /* -------------------- ENABLE -------------------- */
-
-    enable: () => {
-        const state = get();
-
-        if (
-            !state.userId ||
-            !state.supported ||
-            state.checking ||
-            state.loading ||
-            state.signingOut ||
-            activeRequest
-        ) {
-            return Promise.resolve(false);
-        }
-
-        const currentGeneration = generation;
-
-        const isCurrent = () =>
-            currentGeneration === generation;
-
-        set({
-            loading: true,
-            error: null,
-            warning: null,
-        });
-
-        // Start directly from the click handler so that
-        // notification permission retains user activation.
-        const operation = enablePushNotifications();
-
-        const request = operation
-            .then((result) => {
-                if (!isCurrent()) return false;
-
-                set({
-                    enabled: result.enabled,
-                    preference: result.preference,
-                    initialized: true,
-                });
-
-                return true;
-            })
-            .catch((error) => {
-                if (isCurrent()) {
-                    set({
-                        error: getErrorMessage(
-                            error,
-                            "Failed to enable notifications"
-                        ),
-                    });
-                }
-
-                return false;
-            })
-            .finally(() => {
-                if (activeRequest === request) {
-                    activeRequest = null;
-                }
-
-                if (isCurrent()) {
-                    set({ loading: false });
-                }
-            });
-
-        activeRequest = request;
-
-        return request;
-    },
-
-    /* -------------------- DISABLE -------------------- */
-
-    disable: () => {
-        const state = get();
-
-        if (
-            !state.userId ||
-            !state.supported ||
-            state.checking ||
-            state.loading ||
-            state.signingOut ||
-            activeRequest
-        ) {
-            return Promise.resolve(false);
-        }
-
-        const currentGeneration = generation;
-
-        const isCurrent = () =>
-            currentGeneration === generation;
-
-        const request = Promise.resolve()
-            .then(() =>
-                disablePushNotifications(state.userId)
-            )
-            .then((result) => {
-                if (!isCurrent()) return false;
-
-                set({
-                    enabled: false,
-                    preference: false,
-                    warning: result.warning || null,
-                    initialized: true,
-                });
-
-                return true;
-            })
-            .catch((error) => {
-                if (isCurrent()) {
-                    set({
-                        error: getErrorMessage(
-                            error,
-                            "Failed to disable notifications"
-                        ),
-                    });
-                }
-
-                return false;
-            })
-            .finally(() => {
-                if (activeRequest === request) {
-                    activeRequest = null;
-                }
-
-                if (isCurrent()) {
-                    set({ loading: false });
-                }
-            });
-
-        activeRequest = request;
-
-        set({
-            loading: true,
-            error: null,
-            warning: null,
-        });
-
-        return request;
-    },
-
-    /* -------------------- REFRESH -------------------- */
-
-    refresh: () => {
-        const { userId } = get();
-
-        return get().initialize(userId, {
-            force: true,
-        });
-    },
-
-    /* -------------------- ERRORS -------------------- */
-
-    clearError: () => {
-        set({
-            error: null,
-            warning: null,
-        });
-    },
-
-    /* -------------------- LOGOUT -------------------- */
-
-    prepareForLogout: async () => {
-        set({ signingOut: true });
-
-        if (activeRequest) {
-            await activeRequest;
-        }
-    },
-
-    cancelLogout: () => {
-        set({ signingOut: false });
-    },
-
-    /* -------------------- RESET -------------------- */
+    cancelLogout: () =>
+      set({ signingOut: false }),
 
     reset: () => {
-        generation += 1;
-
-        set({ ...INITIAL_STATE });
+      generation++;
+      set({ ...INITIAL_STATE });
     },
-}));
+  };
+});
 
 export default usePushStore;

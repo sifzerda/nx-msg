@@ -1,46 +1,82 @@
 // src/store/useChatStore.js
 
 import { create } from "zustand";
+import { shallow } from "zustand/shallow";
+
+import {
+  getConversations,
+  getMessages,
+  sendMessage,
+  markChatRead,
+  validateMessage,
+} from "@/lib/messages";
+
 import { uploadAttachment } from "@/lib/extras/attachments";
-import { getConversations, getMessages, sendMessage, markChatRead } from "@/lib/messages";
-import { isValidGifId } from "@/lib/extras/gifs";
 
-let generation = 0;
-let chatRequestId = 0;
-let conversationRequest = null;
-let refreshPending = false;
+/* -------------------- INITIAL STATE -------------------- */
 
-const readRequests = new Map();
+const EMPTY_ARRAY = Object.freeze([]);
 
-const INITIAL_STATE = {
-  conversations: [],
-  messages: [],
+const CHAT_STATE = {
   activeChatId: null,
+  messages: EMPTY_ARRAY,
   loading: false,
-  sending: false,
   error: null,
   replyTo: null,
 };
 
+const INITIAL_STATE = {
+  ...CHAT_STATE,
+  conversations: EMPTY_ARRAY,
+  sending: false,
+};
+
+/* -------------------- REQUEST MANAGEMENT -------------------- */
+
+let generation = 0;
+let chatRequestId = 0;
+
+let conversationRequest = null;
+let messageSyncRequest = null;
+let refreshPending = false;
+
+const readRequests = new Map();
+
+/* -------------------- MESSAGE HELPERS -------------------- */
+
+function sameItems(a, b) {
+  return (
+    a.length === b.length &&
+    a.every((item, index) => item === b[index])
+  );
+}
+
 function compareMessages(a, b) {
   return (
-    Date.parse(a.created_at) - Date.parse(b.created_at) || a.id.localeCompare(b.id)
+    Date.parse(a.created_at) - Date.parse(b.created_at) ||
+    a.id.localeCompare(b.id)
   );
 }
 
 function mergeMessages(existing, incoming) {
-  const unique = new Map();
+  if (!incoming.length) return existing;
+
+  const knownIds = new Set(
+    existing.map((message) => message.id)
+  );
+
+  const additions = [];
 
   for (const message of incoming) {
-    unique.set(message.id, message);
+    if (knownIds.has(message.id)) continue;
+
+    knownIds.add(message.id);
+    additions.push(message);
   }
 
-  // Preserve newer Realtime data.
-  for (const message of existing) {
-    unique.set(message.id, message);
-  }
+  if (!additions.length) return existing;
 
-  return [...unique.values()].sort(compareMessages);
+  return [...existing, ...additions].sort(compareMessages);
 }
 
 function insertMessage(messages, message) {
@@ -48,153 +84,186 @@ function insertMessage(messages, message) {
     return messages;
   }
 
-  const last = messages[messages.length - 1];
+  const last = messages.at(-1);
 
+  // Fast path for chronological messages.
   if (!last || compareMessages(last, message) <= 0) {
     return [...messages, message];
   }
 
-  // Handle out-of-order Realtime events.
-  const next = [...messages];
-
+  // Binary search for out-of-order messages.
   let low = 0;
-  let high = next.length;
+  let high = messages.length;
 
   while (low < high) {
     const middle = (low + high) >>> 1;
 
-    if (compareMessages(next[middle], message) <= 0) {
+    if (compareMessages(messages[middle], message) <= 0) {
       low = middle + 1;
     } else {
       high = middle;
     }
   }
 
+  const next = [...messages];
+
   next.splice(low, 0, message);
 
   return next;
 }
 
-function shallowEqual(a, b) {
-  if (a === b) return true;
-
-  const keys = Object.keys(a);
-
-  return (
-    keys.length === Object.keys(b).length && keys.every((key) => Object.is(a[key], b[key]))
-  );
-}
+/* -------------------- CONVERSATION HELPERS -------------------- */
 
 function reconcileConversations(previous, incoming) {
-  const previousById = new Map(previous.map((chat) => [chat.id, chat]));
-  const next = incoming.map((chat) => {
-    const existing = previousById.get(chat.id);
+  const byId = new Map(
+    previous.map((chat) => [chat.id, chat])
+  );
 
-    return existing && shallowEqual(existing, chat)
+  const next = incoming.map((chat) => {
+    const existing = byId.get(chat.id);
+
+    return existing && shallow(existing, chat)
       ? existing
       : chat;
   });
 
-  const unchanged = previous.length === next.length && previous.every((chat, index) => chat === next[index]);
-
-  return unchanged ? previous : next;
+  return sameItems(previous, next) ? previous : next;
 }
 
-function isMessagingAllowed(state, chatId) {
-  const conversation = state.conversations.find(
-    (chat) => chat.id === chatId
+function canSendMessage(state, chatId) {
+  return state.conversations.some(
+    (chat) =>
+      chat.id === chatId &&
+      chat.can_send_messages === true
   );
-
-  return conversation?.can_send_messages === true;
 }
 
-const useChatStore = create((set, get) => ({
-  ...INITIAL_STATE,
+function isPageVisible() {
+  return (
+    typeof document !== "undefined" &&
+    document.visibilityState === "visible"
+  );
+}
 
-  fetchConversations: () => {
+/* -------------------- STORE -------------------- */
+
+const useChatStore = create((set, get) => {
+
+  /* -------------------- INTERNAL HELPERS -------------------- */
+
+  function createChatGuard(chatId) {
+    const currentGeneration = generation;
+    const requestId = chatRequestId;
+
+    return () =>
+      currentGeneration === generation &&
+      requestId === chatRequestId &&
+      get().activeChatId === chatId;
+  }
+
+  function updateMessages(incoming) {
+    const current = get().messages;
+    const messages = mergeMessages(current, incoming);
+
+    if (messages !== current) {
+      set({ messages });
+    }
+  }
+
+  function setError(error, fallback) {
+    const message = error?.message || fallback;
+
+    if (get().error !== message) {
+      set({ error: message });
+    }
+  }
+
+  /* -------------------- CONVERSATIONS -------------------- */
+
+  function fetchConversations({ force = false } = {}) {
     if (conversationRequest) {
-      refreshPending = true;
+      if (force) {
+        refreshPending = true;
+      }
+
       return conversationRequest;
     }
 
     const currentGeneration = generation;
 
-    const request = Promise.resolve().then(async () => {
-      let success = false;
+    const request = Promise.resolve()
+      .then(async () => {
+        let success = false;
 
-      do {
-        refreshPending = false;
+        while (currentGeneration === generation) {
+          refreshPending = false;
 
-        try {
-          const incoming = await getConversations();
+          try {
+            const incoming = await getConversations();
 
-          if (currentGeneration !== generation) {
-            return false;
+            if (currentGeneration !== generation) {
+              return false;
+            }
+
+            // A mutation occurred during the request.
+            // Retrieve a fresh authoritative snapshot.
+            if (refreshPending) continue;
+
+            const current = get().conversations;
+
+            const conversations = reconcileConversations(
+              current,
+              incoming
+            );
+
+            if (conversations !== current) {
+              set({ conversations });
+            }
+
+            success = true;
+          } catch (error) {
+            if (currentGeneration !== generation) {
+              return false;
+            }
+
+            success = false;
+
+            setError(
+              error,
+              "Failed to refresh conversations"
+            );
           }
 
-          // A newer refresh has been requested.
-          // Do not apply potentially stale permissions.
-          if (refreshPending) {
-            continue;
-          }
-
-          const current = get().conversations;
-
-          const conversations = reconcileConversations(
-            current,
-            incoming
-          );
-
-          if (conversations !== current) {
-            set({ conversations });
-          }
-
-          success = true;
-
-        } catch (error) {
-          if (currentGeneration !== generation) {
-            return false;
-          }
-
-          success = false;
-
-          set({
-            error:
-              error?.message ||
-              "Failed to refresh conversations",
-          });
+          if (!refreshPending) break;
         }
 
-      } while (
-        refreshPending &&
-        currentGeneration === generation
-      );
-
-      return success && currentGeneration === generation;
-    });
+        return (
+          success &&
+          currentGeneration === generation
+        );
+      })
+      .finally(() => {
+        if (conversationRequest === request) {
+          conversationRequest = null;
+        }
+      });
 
     conversationRequest = request;
 
-    request.finally(() => {
-      if (conversationRequest === request) {
-        conversationRequest = null;
-      }
-    });
-
     return request;
-  },
+  }
 
-  openChat: async (chatId) => {
-    const requestId = ++chatRequestId;
-    const currentGeneration = generation;
-    const isCurrent = () => currentGeneration === generation && requestId === chatRequestId && get().activeChatId === chatId;
+  /* -------------------- OPEN CHAT -------------------- */
+
+  async function openChat(chatId) {
+    chatRequestId++;
+
+    const isCurrent = createChatGuard(chatId);
 
     set({
+      ...CHAT_STATE,
       activeChatId: chatId,
-      messages: [],
       loading: true,
-      error: null,
-      replyTo: null,
     });
 
     try {
@@ -210,73 +279,107 @@ const useChatStore = create((set, get) => ({
         loading: false,
       }));
 
-      await get().markRead(chatId);
+      if (isPageVisible()) {
+        await get().markRead(chatId);
+      }
     } catch (error) {
       if (isCurrent()) {
-        set({ error: error.message });
+        setError(error, "Failed to load messages");
       }
     } finally {
       if (isCurrent() && get().loading) {
         set({ loading: false });
       }
     }
-  },
+  }
 
-  syncMessages: async () => {
+  /* -------------------- SYNCHRONISE MESSAGES -------------------- */
+
+  function syncMessages() {
     const chatId = get().activeChatId;
-    const currentGeneration = generation;
-    const requestId = chatRequestId;
 
-    if (!chatId) return;
-
-    try {
-      const incoming = await getMessages(chatId);
-
-      if (
-        currentGeneration !== generation || requestId !== chatRequestId || get().activeChatId !== chatId
-      ) {
-        return;
-      }
-
-      set((state) => {
-        const messages = mergeMessages(state.messages, incoming);
-        const unchanged = messages.length === state.messages.length && messages.every((message, index) => message === state.messages[index]);
-
-        return unchanged ? state : { messages };
-      });
-
-      if (
-        typeof document !== "undefined" && document.visibilityState === "visible"
-      ) {
-        void get().markRead(chatId);
-      }
-    } catch (error) {
-      if (
-        currentGeneration === generation && requestId === chatRequestId
-      ) {
-        console.error("Failed to synchronise messages:", error);
-      }
+    if (!chatId) {
+      return Promise.resolve(false);
     }
-  },
 
-  receiveMessage: (message) => {
-    const state = get();
+    const currentRequestId = chatRequestId;
 
     if (
-      !message?.id || message.conversation_id !== state.activeChatId
+      messageSyncRequest?.chatId === chatId &&
+      messageSyncRequest?.requestId === currentRequestId
     ) {
-      return;
+      return messageSyncRequest.promise;
     }
 
-    const messages = insertMessage(state.messages, message);
+    const isCurrent = createChatGuard(chatId);
 
-    if (messages !== state.messages) {
-      set({ messages });
+    const entry = {
+      chatId,
+      requestId: currentRequestId,
+      promise: null,
+    };
+
+    entry.promise = Promise.resolve()
+      .then(async () => {
+        if (!isCurrent()) return false;
+
+        const incoming = await getMessages(chatId);
+
+        if (!isCurrent()) return false;
+
+        updateMessages(incoming);
+
+        return true;
+      })
+      .catch((error) => {
+        if (isCurrent()) {
+          console.error(
+            "Failed to synchronise messages:",
+            error
+          );
+        }
+
+        return false;
+      })
+      .finally(() => {
+        if (messageSyncRequest === entry) {
+          messageSyncRequest = null;
+        }
+      });
+
+    messageSyncRequest = entry;
+
+    return entry.promise;
+  }
+
+  /* -------------------- RECEIVE MESSAGE -------------------- */
+
+  function receiveMessage(message) {
+    const { activeChatId, messages } = get();
+
+    if (
+      !activeChatId ||
+      !message?.id ||
+      message.conversation_id !== activeChatId
+    ) {
+      return false;
     }
-  },
 
-  markRead: (chatId) => {
-    if (!chatId) return Promise.resolve();
+    const next = insertMessage(messages, message);
+
+    if (next === messages) return false;
+
+    set({ messages: next });
+
+    return true;
+  }
+
+  /* -------------------- READ RECEIPTS -------------------- */
+
+  function markRead(chatId) {
+    if (!chatId) {
+      return Promise.resolve(false);
+    }
 
     const existing = readRequests.get(chatId);
 
@@ -286,93 +389,120 @@ const useChatStore = create((set, get) => ({
     }
 
     const currentGeneration = generation;
-    const entry = { pending: false, promise: null };
 
-    entry.promise = (async () => {
-      try {
-        do {
+    const entry = {
+      pending: false,
+      promise: null,
+    };
+
+    entry.promise = Promise.resolve()
+      .then(async () => {
+        while (currentGeneration === generation) {
           entry.pending = false;
 
           await markChatRead(chatId);
 
-          if (currentGeneration !== generation) return;
-        } while (entry.pending);
+          if (currentGeneration !== generation) {
+            return false;
+          }
 
-        await get().fetchConversations();
-      } catch (error) {
-        if (currentGeneration === generation) {
-          set({ error: error.message });
+          if (entry.pending) continue;
+
+          const refreshed =
+            await get().fetchConversations({
+              force: true,
+            });
+
+          if (currentGeneration !== generation) {
+            return false;
+          }
+
+          if (!entry.pending) {
+            return refreshed === true;
+          }
         }
-      } finally {
+
+        return false;
+      })
+      .catch((error) => {
+        if (currentGeneration === generation) {
+          setError(
+            error,
+            "Failed to mark messages as read"
+          );
+        }
+
+        return false;
+      })
+      .finally(() => {
         if (readRequests.get(chatId) === entry) {
           readRequests.delete(chatId);
         }
-      }
-    })();
+      });
 
     readRequests.set(chatId, entry);
 
     return entry.promise;
-  },
+  }
 
-  send: async (
+  /* -------------------- SEND MESSAGE -------------------- */
+
+  async function send(
     content,
     attachmentFile = null,
     userId = null,
     gifId = null
-  ) => {
-    const message = content.trim();
+  ) {
+    const state = get();
 
     const {
-      activeChatId,
+      activeChatId: chatId,
       sending,
       replyTo,
-    } = get();
+    } = state;
+
+    if (!chatId || sending) {
+      return false;
+    }
 
     if (
-      !activeChatId ||
-      sending ||
-      (!message && !attachmentFile && !gifId)
+      typeof content === "string" &&
+      !content.trim() &&
+      !attachmentFile &&
+      !gifId
     ) {
       return false;
     }
 
-    // Check cached conversation permissions.
-    if (!isMessagingAllowed(get(), activeChatId)) {
-      set({
-        error: "Messaging is unavailable in this conversation",
-      });
+    const unavailable = "Messaging is unavailable in this conversation";
 
-      return false;
-    }
+    let message;
 
-    if (message.length > 5000) {
-      set({ error: "Message is too long" });
-      return false;
-    }
+    // Validate before uploading any attachments.
+    try {
+      if (!canSendMessage(state, chatId)) {
+        throw new Error(unavailable);
+      }
 
-    if (attachmentFile && gifId) {
-      set({
-        error: "Cannot send a GIF and a file together",
-      });
+      message = validateMessage(
+        content,
+        attachmentFile,
+        gifId
+      );
 
-      return false;
-    }
+      if (attachmentFile && !userId) {
+        throw new Error("Missing user information");
+      }
+    } catch (error) {
+      setError(error, "Invalid message");
 
-    if (gifId !== null && !isValidGifId(gifId)) {
-      set({ error: "Invalid GIF ID" });
-      return false;
-    }
-
-    if (attachmentFile && !userId) {
-      set({ error: "Missing user information" });
       return false;
     }
 
     const currentGeneration = generation;
 
     const replyToId =
-      replyTo?.conversation_id === activeChatId
+      replyTo?.conversation_id === chatId
         ? replyTo.id
         : null;
 
@@ -384,32 +514,31 @@ const useChatStore = create((set, get) => ({
     try {
       const attachment = attachmentFile
         ? await uploadAttachment({
-          conversationId: activeChatId,
+          conversationId: chatId,
           userId,
           file: attachmentFile,
         })
         : null;
 
-      if (generation !== currentGeneration) {
+      // Ignore operations belonging to a previous session.
+      if (currentGeneration !== generation) {
         return false;
       }
 
-      // Permissions may have changed during upload.
-      if (!isMessagingAllowed(get(), activeChatId)) {
-        throw new Error(
-          "Messaging is unavailable in this conversation"
-        );
+      // Permissions may have changed during the upload.
+      if (!canSendMessage(get(), chatId)) {
+        throw new Error(unavailable);
       }
 
       const result = await sendMessage(
-        activeChatId,
+        chatId,
         message,
         replyToId,
         attachment,
         gifId
       );
 
-      if (generation !== currentGeneration) {
+      if (currentGeneration !== generation) {
         return false;
       }
 
@@ -417,94 +546,110 @@ const useChatStore = create((set, get) => ({
 
       const current = get();
 
+      // Do not clear a newly selected reply.
       if (
-        current.activeChatId === activeChatId &&
-        current.replyTo === replyTo
+        current.activeChatId === chatId &&
+        current.replyTo === replyTo &&
+        current.replyTo !== null
       ) {
         set({ replyTo: null });
       }
 
-      void get().fetchConversations();
+      void get().fetchConversations({ force: true });
 
       return true;
-
     } catch (error) {
-      if (generation === currentGeneration) {
-        if (get().activeChatId === activeChatId) {
-          set({
-            error:
-              error?.message ||
-              "Failed to send message",
-          });
+      if (currentGeneration === generation) {
+        if (get().activeChatId === chatId) {
+          setError(error, "Failed to send message");
         }
 
-        // Refresh permissions if the database rejected
-        // the message because of an access restriction.
+        // Refresh permissions after an authorization failure.
         if (error?.code === "42501") {
-          void get().fetchConversations();
+          void get().fetchConversations({ force: true });
         }
       }
 
       return false;
-
     } finally {
-      if (generation === currentGeneration) {
+      if (currentGeneration === generation) {
         set({ sending: false });
       }
     }
-  },
+  }
 
-  closeChat: (chatId) => {
+  /* -------------------- CLOSE CHAT -------------------- */
+
+  function closeChat(chatId) {
     if (get().activeChatId !== chatId) return;
 
     chatRequestId++;
 
-    set({
-      activeChatId: null,
-      messages: [],
-      loading: false,
-      error: null,
-      replyTo: null,
-    });
-  },
+    set({ ...CHAT_STATE });
+  }
 
-  reset: () => {
-    generation++;
-    chatRequestId++;
+  /* -------------------- REPLIES -------------------- */
 
-    conversationRequest = null;
-    refreshPending = false;
+  function setReplyTo(message) {
+    const { activeChatId, replyTo } = get();
 
-    readRequests.clear();
-
-    set({
-      ...INITIAL_STATE,
-      conversations: [],
-      messages: [],
-    });
-  },
-
-  setReplyTo: (message) => {
-    if (!message) {
-      set({ replyTo: null });
-      return;
-    }
+    const next = message ?? null;
 
     if (
-      message.conversation_id !== get().activeChatId
+      next &&
+      (!activeChatId || next.conversation_id !== activeChatId)
     ) {
       return;
     }
 
-    set({ replyTo: message });
-  },
-
-  clearReply: () => {
-    if (get().replyTo !== null) {
-      set({ replyTo: null });
+    if (replyTo !== next) {
+      set({ replyTo: next });
     }
-  },
+  }
 
-}));
+  function clearReply() {
+    setReplyTo(null);
+  }
+
+  /* -------------------- RESET -------------------- */
+
+  function reset() {
+    generation++;
+    chatRequestId++;
+
+    conversationRequest = null;
+    messageSyncRequest = null;
+    refreshPending = false;
+
+    readRequests.clear();
+
+    const state = get();
+
+    const changed = Object.entries(INITIAL_STATE).some(
+      ([key, value]) => !Object.is(state[key], value)
+    );
+
+    if (changed) {
+      set(INITIAL_STATE);
+    }
+  }
+
+  /* -------------------- PUBLIC INTERFACE -------------------- */
+
+  return {
+    ...INITIAL_STATE,
+
+    fetchConversations,
+    openChat,
+    closeChat,
+    syncMessages,
+    receiveMessage,
+    markRead,
+    send,
+    setReplyTo,
+    clearReply,
+    reset,
+  };
+});
 
 export default useChatStore;

@@ -4,13 +4,24 @@ import { create } from "zustand";
 import { blockUser, unblockUser, getBlockedUsers } from "@/lib/blocks";
 import useChatStore from "./useChatStore";
 import usePresenceStore from "./usePresenceStore";
-
-/* -------------------- CONSTANTS -------------------- */
+import { isUuid } from "@/utils/validation";
 
 const CACHE_TTL = 60_000;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const REFRESH_ERROR = "Block status updated, but conversations could not be refreshed.";
 
-/* -------------------- REQUEST TRACKING -------------------- */
+const EMPTY_CACHE = {
+    loaded: false,
+    loading: false,
+    lastFetchedAt: 0,
+};
+
+const createInitialState = () => ({
+    ...EMPTY_CACHE,
+    blockedUsers: [],
+    pendingUsers: {},
+    error: null,
+});
 
 let generation = 0;
 let listVersion = 0;
@@ -18,83 +29,48 @@ let listRequest = null;
 
 const pendingMutations = new Map();
 
-/* -------------------- INITIAL STATE -------------------- */
-
-const createInitialState = () => ({
-    blockedUsers: [],
-    pendingUsers: {},
-
-    loading: false,
-    loaded: false,
-    error: null,
-
-    lastFetchedAt: 0,
-});
-
-/* -------------------- HELPERS -------------------- */
-
-function getErrorMessage(error, fallback) {
-    return error?.message || fallback;
-}
-
 function invalidateList() {
-    listVersion += 1;
+    listVersion++;
     listRequest = null;
 }
-
-function isValidUserId(userId) {
-    return (
-        typeof userId === "string" && UUID_PATTERN.test(userId)
-    );
-}
-
-/* -------------------- CONVERSATION SYNCHRONISATION -------------------- */
 
 function updateConversationBlockStatus(userId, blocked) {
     useChatStore.setState((state) => {
         let changed = false;
         let clearReply = false;
 
-        const conversations = state.conversations.map(
-            (conversation) => {
-                if (
-                    conversation.type !== "private" ||
-                    conversation.other_user_id !== userId
-                ) {
-                    return conversation;
-                }
-
-                if (
-                    conversation.id === state.activeChatId &&
-                    state.replyTo !== null
-                ) {
-                    clearReply = true;
-                }
-
-                if (
-                    conversation.is_blocked_by_me === blocked &&
-                    conversation.can_send_messages === false
-                ) {
-                    return conversation;
-                }
-
-                changed = true;
-
-                return {
-                    ...conversation,
-
-                    is_blocked_by_me: blocked,
-
-                    // Messaging remains disabled until
-                    // authoritative permissions are refreshed.
-                    can_send_messages: false,
-                };
+        const conversations = state.conversations.map((chat) => {
+            if (
+                chat.type !== "private" ||
+                chat.other_user_id !== userId
+            ) {
+                return chat;
             }
-        );
 
-        if (!changed && !clearReply) {
-            return state;
-        }
+            if (chat.id === state.activeChatId && state.replyTo !== null) {
+                clearReply = true;
+            }
+
+            if (
+                chat.is_blocked_by_me === blocked &&
+                chat.can_send_messages === false
+            ) {
+                return chat;
+            }
+
+            changed = true;
+
+            return {
+                ...chat,
+                is_blocked_by_me: blocked,
+
+                // Keep messaging disabled until permissions
+                // have been refreshed from the server.
+                can_send_messages: false,
+            };
+        });
+
+        if (!changed && !clearReply) return state;
 
         return {
             conversations: changed
@@ -108,139 +84,171 @@ function updateConversationBlockStatus(userId, blocked) {
     });
 }
 
-/* -------------------- MUTATION HANDLER -------------------- */
+function updatePresenceRestrictions(userId, blocked) {
+    const presence = usePresenceStore.getState();
 
-function mutateBlock({
-    userId,
-    action,
-    set,
-}) {
-    if (!isValidUserId(userId)) {
-        return Promise.reject(
-            new Error("Invalid user ID")
-        );
+    if (blocked) {
+        presence.restrictUser(userId);
+        return;
     }
 
-    const existing = pendingMutations.get(userId);
+    // Unblocking does not guarantee that the other
+    // user has also removed their block.
+    presence.invalidateRestrictions();
 
-    if (existing) {
-        // Reuse an identical operation.
-        if (existing.action === action) {
-            return existing.promise;
+    void presence.fetchRestrictedUsers({ force: true });
+}
+
+const useBlockStore = create((set, get) => {
+    function setError(error, fallback) {
+        set({
+            error: error?.message || fallback,
+        });
+    }
+
+    function invalidateCache() {
+        invalidateList();
+        set({ ...EMPTY_CACHE });
+    }
+
+    function fetchBlockedUsers({ force = false } = {}) {
+        if (listRequest) return listRequest;
+
+        const state = get();
+
+        if (
+            !force &&
+            state.loaded &&
+            Date.now() - state.lastFetchedAt < CACHE_TTL
+        ) {
+            return Promise.resolve(state.blockedUsers);
         }
 
-        // Prevent overlapping block/unblock operations.
-        return Promise.reject(
-            new Error(
-                "A block operation is already in progress"
-            )
-        );
+        const currentGeneration = generation;
+        const currentVersion = listVersion;
+
+        const isCurrent = () =>
+            currentGeneration === generation &&
+            currentVersion === listVersion;
+
+        const request = Promise.resolve()
+            .then(async () => {
+                if (!isCurrent()) return [];
+
+                const users = await getBlockedUsers();
+
+                if (!isCurrent()) return [];
+
+                if (!Array.isArray(users)) {
+                    throw new Error("Invalid blocked users response");
+                }
+
+                set({
+                    blockedUsers: users,
+                    loaded: true,
+                    lastFetchedAt: Date.now(),
+                });
+
+                return users;
+            })
+            .catch((error) => {
+                if (isCurrent()) {
+                    setError(error, "Failed to retrieve blocked users");
+                }
+
+                throw error;
+            })
+            .finally(() => {
+                if (isCurrent()) {
+                    listRequest = null;
+                    set({ loading: false });
+                }
+            });
+
+        listRequest = request;
+
+        set({
+            loading: true,
+            error: null,
+        });
+
+        return request;
     }
 
-    const requestGeneration = generation;
+    function mutateBlock(userId, action) {
+        if (!isUuid(userId)) {
+            return Promise.reject(
+                new Error("Invalid user ID")
+            );
+        }
 
-    const isCurrentRequest = () => requestGeneration === generation;
+        const existing = pendingMutations.get(userId);
 
-    const request = Promise.resolve().then(async () => {
-        try {
-            if (!isCurrentRequest()) {
-                return false;
-            }
+        if (existing) {
+            return existing.action === action
+                ? existing.promise
+                : Promise.reject(
+                    new Error("A block operation is already in progress")
+                );
+        }
 
-            /* -------------------- DATABASE MUTATION -------------------- */
+        const blocked = action === "block";
+        const operation = blocked ? blockUser : unblockUser;
 
-            if (action === "block") {
-                await blockUser(userId);
-            } else {
-                await unblockUser(userId);
-            }
+        const currentGeneration = generation;
 
-            if (!isCurrentRequest()) {
-                return false;
-            }
+        const isCurrent = () =>
+            currentGeneration === generation;
 
-            /* -------------------- INVALIDATE LIST CACHE -------------------- */
+        const request = Promise.resolve()
+            .then(async () => {
+                if (!isCurrent()) return false;
 
-            invalidateList();
+                await operation(userId);
 
-            set((state) => ({
-                lastFetchedAt: 0,
-                loaded: false,
-                loading: false,
+                if (!isCurrent()) return false;
 
-                blockedUsers:
-                    action === "unblock"
-                        ? state.blockedUsers.filter(
+                invalidateList();
+
+                set((state) => ({
+                    ...EMPTY_CACHE,
+
+                    blockedUsers: blocked
+                        ? state.blockedUsers
+                        : state.blockedUsers.filter(
                             (user) => user.user_id !== userId
-                        )
-                        : state.blockedUsers,
-            }));
+                        ),
+                }));
 
-            /* -------------------- UPDATE LOCAL CONVERSATIONS -------------------- */
+                updateConversationBlockStatus(userId, blocked);
+                updatePresenceRestrictions(userId, blocked);
 
-            updateConversationBlockStatus(userId, action === "block");
+                try {
+                    const refreshed = await useChatStore
+                        .getState()
+                        .fetchConversations({ force: true });
 
-            /* -------------------- UPDATE LOCAL PRESENCE -------------------- */
-
-            const presenceStore = usePresenceStore.getState();
-
-            if (action === "block") {
-                // Immediately hide the blocked user's presence.
-                presenceStore.restrictUser(userId);
-            } else {
-                // Do not immediately expose presence.
-                // The other user may still have us blocked.
-                presenceStore.invalidateRestrictions();
-
-                void presenceStore.fetchRestrictedUsers({
-                    force: true,
-                });
-            }
-
-            /* -------------------- REFRESH PERMISSIONS -------------------- */
-            try {
-                const refreshed = await useChatStore
-                    .getState()
-                    .fetchConversations();
-
-                if (
-                    refreshed !== true && isCurrentRequest()
-                ) {
-                    set({
-                        error: "Block status updated, but conversations could not be refreshed.",
-                    });
+                    if (refreshed !== true && isCurrent()) {
+                        set({ error: REFRESH_ERROR });
+                    }
+                } catch {
+                    if (isCurrent()) {
+                        set({ error: REFRESH_ERROR });
+                    }
                 }
 
-            } catch (error) {
-                if (isCurrentRequest()) {
-                    set({
-                        error:
-                            "Block status updated, but conversations could not be refreshed.",
-                    });
+                return isCurrent();
+            })
+            .catch((error) => {
+                if (isCurrent()) {
+                    setError(error, `Failed to ${action} user`);
                 }
-            }
 
-            // The database mutation succeeded even if
-            // conversation synchronisation failed.
+                throw error;
+            })
+            .finally(() => {
+                if (!isCurrent()) return;
 
-            return isCurrentRequest();
-
-        } catch (error) {
-            if (isCurrentRequest()) {
-                set({
-                    error: getErrorMessage(
-                        error,
-                        action === "block"
-                            ? "Failed to block user"
-                            : "Failed to unblock user"
-                    ),
-                });
-            }
-
-            throw error;
-
-        } finally {
-            if (isCurrentRequest()) {
                 pendingMutations.delete(userId);
 
                 set((state) => {
@@ -252,173 +260,55 @@ function mutateBlock({
 
                     return { pendingUsers };
                 });
-            }
-        }
-    });
+            });
 
-    // Register the request before notifying subscribers.
-
-    pendingMutations.set(userId, {
-        action,
-        promise: request,
-    });
-
-    set((state) => ({
-        error: null,
-
-        pendingUsers: {
-            ...state.pendingUsers,
-            [userId]: action,
-        },
-    }));
-
-    return request;
-}
-
-/* -------------------- STORE -------------------- */
-
-const useBlockStore = create((set, get) => ({
-
-    ...createInitialState(),
-
-    /* -------------------- FETCH BLOCKED USERS -------------------- */
-
-    fetchBlockedUsers: ({ force = false } = {}) => {
-        const state = get();
-
-        const cacheValid =
-            state.loaded &&
-            Date.now() - state.lastFetchedAt < CACHE_TTL;
-
-        // Reuse an existing request.
-
-        if (listRequest) {
-            return listRequest;
-        }
-
-        // Return cached users without a database request.
-
-        if (!force && cacheValid) {
-            return Promise.resolve(state.blockedUsers);
-        }
-
-        const requestGeneration = generation;
-        const requestVersion = listVersion;
-
-        const isCurrentRequest = () =>
-            requestGeneration === generation &&
-            requestVersion === listVersion;
-
-        const request = Promise.resolve().then(async () => {
-            try {
-                if (!isCurrentRequest()) {
-                    return [];
-                }
-
-                const users = await getBlockedUsers();
-
-                if (!isCurrentRequest()) {
-                    return [];
-                }
-
-                if (!Array.isArray(users)) {
-                    throw new Error(
-                        "Invalid blocked users response"
-                    );
-                }
-
-                set({
-                    blockedUsers: users,
-                    loaded: true,
-                    lastFetchedAt: Date.now(),
-                });
-
-                return users;
-
-            } catch (error) {
-                if (isCurrentRequest()) {
-                    set({
-                        error: getErrorMessage(
-                            error,
-                            "Failed to retrieve blocked users"
-                        ),
-                    });
-                }
-
-                throw error;
-
-            } finally {
-                if (isCurrentRequest()) {
-                    listRequest = null;
-
-                    set({
-                        loading: false,
-                    });
-                }
-            }
+        // Register before notifying Zustand subscribers.
+        pendingMutations.set(userId, {
+            action,
+            promise: request,
         });
 
-        // Register before notifying subscribers.
-
-        listRequest = request;
-
-        set({
-            loading: true,
+        set((state) => ({
             error: null,
-        });
+
+            pendingUsers: {
+                ...state.pendingUsers,
+                [userId]: action,
+            },
+        }));
 
         return request;
-    },
+    }
 
-    /* -------------------- BLOCK -------------------- */
+    return {
+        ...createInitialState(),
 
-    block: (userId) =>
-        mutateBlock({
-            userId,
-            action: "block",
-            set,
-        }),
+        fetchBlockedUsers,
 
-    /* -------------------- UNBLOCK -------------------- */
+        block: (userId) =>
+            mutateBlock(userId, "block"),
 
-    unblock: (userId) =>
-        mutateBlock({
-            userId,
-            action: "unblock",
-            set,
-        }),
+        unblock: (userId) =>
+            mutateBlock(userId, "unblock"),
 
-    /* -------------------- CLEAR ERROR -------------------- */
+        invalidateCache,
 
-    clearError: () => {
-        if (get().error !== null) {
-            set({ error: null });
-        }
-    },
+        clearError: () => {
+            if (get().error !== null) {
+                set({ error: null });
+            }
+        },
 
-    /* -------------------- INVALIDATE CACHE -------------------- */
+        reset: () => {
+            generation++;
 
-    invalidateCache: () => {
-        invalidateList();
+            invalidateList();
 
-        set({
-            loaded: false,
-            loading: false,
-            lastFetchedAt: 0,
-        });
-    },
+            pendingMutations.clear();
 
-    /* -------------------- RESET -------------------- */
-
-    reset: () => {
-        generation += 1;
-
-        invalidateList();
-
-        pendingMutations.clear();
-
-        set(createInitialState());
-    },
-}));
+            set(createInitialState());
+        },
+    };
+});
 
 export default useBlockStore;

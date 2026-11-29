@@ -3,132 +3,236 @@
 import { createClient } from "@/lib/supabase/client";
 
 const supabase = createClient();
+
 const CACHE_TTL = 5 * 60 * 1000;
 const MISSING_TTL = 30 * 1000;
+
 const MAX_CACHE_SIZE = 1000;
+const BATCH_SIZE = 100;
+
+const PROFILE_COLUMNS = "id, username, display_name";
+
 const profileCache = new Map();
 const pendingRequests = new Map();
+const queuedProfiles = new Map();
 
+let scheduled = false;
+let processing = false;
 let generation = 0;
 
-function pruneCache() {
-  const now = Date.now();
+/* -------------------- CACHE -------------------- */
 
-  for (const [id, entry] of profileCache) {
-    if (entry.expiresAt <= now) {
-      profileCache.delete(id);
-    }
+function getCachedProfile(id) {
+  const entry = profileCache.get(id);
+
+  if (!entry) return undefined;
+
+  profileCache.delete(id);
+
+  if (entry.expiresAt <= Date.now()) {
+    return undefined;
   }
 
-  while (profileCache.size > MAX_CACHE_SIZE) {
-    const oldest = profileCache.keys().next().value;
+  profileCache.set(id, entry);
 
-    profileCache.delete(oldest);
+  return entry.profile;
+}
+
+function cacheProfile(id, profile, now) {
+  profileCache.delete(id);
+
+  profileCache.set(id, {
+    profile,
+    expiresAt:
+      now + (profile ? CACHE_TTL : MISSING_TTL),
+  });
+
+  while (profileCache.size > MAX_CACHE_SIZE) {
+    profileCache.delete(
+      profileCache.keys().next().value
+    );
   }
 }
 
-function fetchProfiles(ids) {
-  const currentGeneration = generation;
+/* -------------------- PROFILE RETRIEVAL -------------------- */
 
-  const request = (async () => {
+async function fetchBatch(entries, currentGeneration) {
+  try {
+    if (currentGeneration !== generation) {
+      for (const [, request] of entries) {
+        request.resolve(null);
+      }
+
+      return;
+    }
+
+    const ids = entries.map(([id]) => id);
+
     const { data, error } = await supabase
       .from("profiles")
-      .select("id, username, display_name")
+      .select(PROFILE_COLUMNS)
       .in("id", ids);
 
     if (error) throw error;
 
-    const profiles = new Map(
-      (data ?? []).map((profile) => [
-        profile.id,
-        profile,
-      ])
-    );
+    const profiles = new Map();
 
-    if (currentGeneration === generation) {
-      const now = Date.now();
-
-      for (const id of ids) {
-        const profile = profiles.get(id) ?? null;
-
-        profileCache.set(id, {
-          profile,
-          expiresAt:
-            now + (profile ? CACHE_TTL : MISSING_TTL),
-        });
-      }
-
-      pruneCache();
+    for (const profile of data ?? []) {
+      profiles.set(profile.id, profile);
     }
 
-    return profiles;
-  })();
+    const isCurrent =
+      currentGeneration === generation;
 
-  for (const id of ids) {
-    pendingRequests.set(id, request);
-  }
+    const now = Date.now();
 
-  function cleanup() {
-    for (const id of ids) {
-      if (pendingRequests.get(id) === request) {
+    for (const [id, request] of entries) {
+      const profile = isCurrent
+        ? profiles.get(id) ?? null
+        : null;
+
+      if (isCurrent) {
+        cacheProfile(id, profile, now);
+      }
+
+      request.resolve(profile);
+    }
+  } catch (error) {
+    for (const [, request] of entries) {
+      if (currentGeneration === generation) {
+        request.reject(error);
+      } else {
+        request.resolve(null);
+      }
+    }
+  } finally {
+    for (const [id, request] of entries) {
+      if (
+        pendingRequests.get(id) === request.promise
+      ) {
         pendingRequests.delete(id);
       }
     }
   }
-
-  request.then(cleanup, cleanup);
-
-  return request;
 }
+
+/* -------------------- REQUEST QUEUE -------------------- */
+
+function takeBatch() {
+  const entries = [];
+
+  for (const entry of queuedProfiles) {
+    entries.push(entry);
+    queuedProfiles.delete(entry[0]);
+
+    if (entries.length === BATCH_SIZE) {
+      break;
+    }
+  }
+
+  return entries;
+}
+
+async function flushQueue(currentGeneration) {
+  if (currentGeneration !== generation) return;
+
+  scheduled = false;
+
+  if (processing) return;
+
+  processing = true;
+
+  try {
+    while (
+      currentGeneration === generation &&
+      queuedProfiles.size
+    ) {
+      await fetchBatch(
+        takeBatch(),
+        currentGeneration
+      );
+    }
+  } finally {
+    if (currentGeneration === generation) {
+      processing = false;
+      scheduleBatch();
+    }
+  }
+}
+
+function scheduleBatch() {
+  if (
+    scheduled ||
+    processing ||
+    !queuedProfiles.size
+  ) {
+    return;
+  }
+
+  scheduled = true;
+
+  const currentGeneration = generation;
+
+  queueMicrotask(() => {
+    void flushQueue(currentGeneration);
+  });
+}
+
+function requestProfile(id) {
+  const cached = getCachedProfile(id);
+
+  if (cached !== undefined) {
+    return Promise.resolve(cached);
+  }
+
+  const pending = pendingRequests.get(id);
+
+  if (pending) return pending;
+
+  let resolve;
+  let reject;
+
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+
+  pendingRequests.set(id, promise);
+
+  queuedProfiles.set(id, {
+    promise,
+    resolve,
+    reject,
+  });
+
+  scheduleBatch();
+
+  return promise;
+}
+
+/* -------------------- PUBLIC INTERFACE -------------------- */
 
 export async function getMessageProfiles(userIds) {
   const currentGeneration = generation;
 
-  const ids = [...new Set(userIds.filter(Boolean))];
+  const ids = [
+    ...new Set(userIds.filter(Boolean)),
+  ];
 
-  const results = new Map();
-  const missing = [];
-  const requests = new Set();
+  if (!ids.length) return {};
 
-  const now = Date.now();
-
-  for (const id of ids) {
-    const cached = profileCache.get(id);
-
-    if (cached && cached.expiresAt > now) {
-      results.set(id, cached.profile);
-      continue;
-    }
-
-    const pending = pendingRequests.get(id);
-
-    if (pending) {
-      requests.add(pending);
-    } else {
-      missing.push(id);
-    }
-  }
-
-  if (missing.length) {
-    requests.add(fetchProfiles(missing));
-  }
-
-  const responses = await Promise.all(requests);
+  const profiles = await Promise.all(
+    ids.map(requestProfile)
+  );
 
   if (currentGeneration !== generation) {
     return {};
   }
 
-  for (const profiles of responses) {
-    for (const [id, profile] of profiles) {
-      results.set(id, profile);
-    }
-  }
-
   return Object.fromEntries(
-    ids.map((id) => [
+    ids.map((id, index) => [
       id,
-      results.get(id) ?? null,
+      profiles[index],
     ])
   );
 }
@@ -136,6 +240,14 @@ export async function getMessageProfiles(userIds) {
 export function clearMessageProfileCache() {
   generation++;
 
+  for (const request of queuedProfiles.values()) {
+    request.resolve(null);
+  }
+
+  queuedProfiles.clear();
   profileCache.clear();
   pendingRequests.clear();
+
+  scheduled = false;
+  processing = false;
 }

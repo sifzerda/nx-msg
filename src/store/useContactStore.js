@@ -1,6 +1,7 @@
 // src/store/useContactStore.js
 
 import { create } from "zustand";
+import { shallow } from "zustand/shallow";
 
 import {
   getContacts,
@@ -8,126 +9,251 @@ import {
   removeContact,
 } from "@/lib/contacts";
 
-let generation = 0;
-let contactRequest = null;
-let refreshPending = false;
+const CACHE_TTL = 60_000;
 
-const useContactStore = create((set, get) => ({
-  contacts: [],
+const EMPTY_CONTACTS = Object.freeze([]);
+
+const INITIAL_STATE = {
+  contacts: EMPTY_CONTACTS,
   loading: false,
   error: null,
+  lastFetchedAt: 0,
+};
 
-  fetchContacts: ({ force = false } = {}) => {
+let generation = 0;
+let contactRequest = null;
+let mutationRequest = null;
+let refreshPending = false;
+
+/* -------------------- HELPERS -------------------- */
+
+function isFresh(timestamp) {
+  return (
+    timestamp > 0 &&
+    Date.now() - timestamp < CACHE_TTL
+  );
+}
+
+function reconcileContacts(previous, incoming) {
+  if (!incoming.length) {
+    return EMPTY_CONTACTS;
+  }
+
+  const existing = new Map(
+    previous.map((contact) => [
+      contact.id,
+      contact,
+    ])
+  );
+
+  const next = incoming.map((contact) => {
+    const current = existing.get(contact.id);
+
+    return current && shallow(current, contact)
+      ? current
+      : contact;
+  });
+
+  const unchanged =
+    previous.length === next.length &&
+    next.every(
+      (contact, index) => contact === previous[index]
+    );
+
+  return unchanged ? previous : next;
+}
+
+/* -------------------- STORE -------------------- */
+
+const useContactStore = create((set, get) => {
+  function fetchContacts({ force = false } = {}) {
     if (contactRequest) {
-      if (force) {
-        refreshPending = true;
-      }
-
+      refreshPending ||= force;
       return contactRequest;
     }
 
-    const currentGeneration = generation;
+    const state = get();
+
+    if (
+      !force &&
+      !state.error &&
+      isFresh(state.lastFetchedAt)
+    ) {
+      return Promise.resolve(true);
+    }
+
+    const current = generation;
+
+    const request = Promise.resolve()
+      .then(async () => {
+        if (current !== generation) {
+          return false;
+        }
+
+        try {
+          do {
+            refreshPending = false;
+
+            const contacts = await getContacts();
+
+            if (current !== generation) {
+              return false;
+            }
+
+            // A mutation completed during this request.
+            // Retrieve the latest snapshot before publishing.
+
+            if (refreshPending) {
+              continue;
+            }
+
+            set((state) => ({
+              contacts: reconcileContacts(
+                state.contacts,
+                contacts
+              ),
+              lastFetchedAt: Date.now(),
+              error: null,
+            }));
+          } while (refreshPending);
+
+          return true;
+        } catch (error) {
+          if (current === generation) {
+            set({
+              lastFetchedAt: 0,
+              error:
+                error?.message ||
+                "Unable to load contacts.",
+            });
+          }
+
+          return false;
+        }
+      })
+      .finally(() => {
+        if (contactRequest === request) {
+          contactRequest = null;
+          set({ loading: false });
+        }
+      });
+
+    contactRequest = request;
 
     set({
       loading: true,
       error: null,
     });
 
-    const request = (async () => {
-      try {
-        do {
-          refreshPending = false;
+    return request;
+  }
 
-          const contacts = await getContacts();
+  function mutateContact(contactId, operation) {
+    if (!contactId) {
+      set({ error: "Invalid contact." });
+      return Promise.resolve(false);
+    }
 
-          if (currentGeneration !== generation) {
-            return;
+    if (mutationRequest) {
+      if (
+        mutationRequest.contactId === contactId &&
+        mutationRequest.operation === operation
+      ) {
+        return mutationRequest.promise;
+      }
+
+      return Promise.resolve(false);
+    }
+
+    const current = generation;
+
+    const entry = {
+      contactId,
+      operation,
+      promise: null,
+    };
+
+    entry.promise = Promise.resolve()
+      .then(async () => {
+        if (current !== generation) {
+          return false;
+        }
+
+        try {
+          await operation(contactId);
+
+          if (current !== generation) {
+            return false;
           }
 
-          set({ contacts });
-        } while (refreshPending);
-      } catch (error) {
-        if (currentGeneration === generation) {
-          set({ error: error.message });
+          set({ lastFetchedAt: 0 });
+
+          const refreshed = await fetchContacts({
+            force: true,
+          });
+
+          return (
+            current === generation &&
+            refreshed === true
+          );
+        } catch (error) {
+          if (current === generation) {
+            set({
+              lastFetchedAt: 0,
+              error:
+                error?.message ||
+                "Unable to update contact.",
+            });
+          }
+
+          return false;
         }
-      } finally {
-        if (currentGeneration === generation) {
-          set({ loading: false });
+      })
+      .finally(() => {
+        if (mutationRequest === entry) {
+          mutationRequest = null;
         }
-      }
-    })();
+      });
 
-    contactRequest = request;
-
-    request.finally(() => {
-      if (contactRequest === request) {
-        contactRequest = null;
-      }
-    });
-
-    return request;
-  },
-
-  add: async (contactId) => {
-    const currentGeneration = generation;
+    mutationRequest = entry;
 
     set({ error: null });
 
-    try {
-      await addContact(contactId);
+    return entry.promise;
+  }
 
-      if (currentGeneration !== generation) {
-        return false;
-      }
+  function invalidate() {
+    set({ lastFetchedAt: 0 });
 
-      await get().fetchContacts({ force: true });
-
-      return currentGeneration === generation;
-    } catch (error) {
-      if (currentGeneration === generation) {
-        set({ error: error.message });
-      }
-
-      return false;
+    if (contactRequest) {
+      refreshPending = true;
     }
-  },
+  }
 
-  remove: async (contactId) => {
-    const currentGeneration = generation;
-
-    set({ error: null });
-
-    try {
-      await removeContact(contactId);
-
-      if (currentGeneration !== generation) {
-        return false;
-      }
-
-      await get().fetchContacts({ force: true });
-
-      return currentGeneration === generation;
-    } catch (error) {
-      if (currentGeneration === generation) {
-        set({ error: error.message });
-      }
-
-      return false;
-    }
-  },
-
-  reset: () => {
+  function reset() {
     generation++;
 
     contactRequest = null;
+    mutationRequest = null;
     refreshPending = false;
 
-    set({
-      contacts: [],
-      loading: false,
-      error: null,
-    });
-  },
-}));
+    set({ ...INITIAL_STATE });
+  }
+
+  return {
+    ...INITIAL_STATE,
+
+    fetchContacts,
+
+    add: (contactId) =>
+      mutateContact(contactId, addContact),
+
+    remove: (contactId) =>
+      mutateContact(contactId, removeContact),
+
+    invalidate,
+    reset,
+  };
+});
 
 export default useContactStore;

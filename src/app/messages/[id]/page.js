@@ -1,22 +1,26 @@
 // src/app/messages/[id]/page.js
 
-import { notFound, redirect } from "next/navigation";
-import { createClient } from "@/lib/supabase/server";
+import { notFound } from "next/navigation";
+
+import {
+  createClient,
+  requireUser,
+} from "@/lib/supabase/server";
+
+import { isUuid } from "@/utils/validation";
+
 import ChatWindow from "@/components/ChatWindow";
 
 export default async function ConversationPage({ params }) {
   const { id } = await params;
 
-  const supabase = await createClient();
+  const user = await requireUser();
 
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser();
-
-  if (authError || !user) {
-    redirect("/login");
+  if (!isUuid(id)) {
+    notFound();
   }
+
+  const supabase = await createClient();
 
   const { data: conversation, error } = await supabase
     .from("conversations")

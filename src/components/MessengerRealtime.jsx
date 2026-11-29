@@ -3,190 +3,367 @@
 "use client";
 
 import { useEffect } from "react";
+
 import { subscribeToAllMessages } from "@/lib/messages";
 import { subscribeToPresence } from "@/lib/presence";
+import {
+  playIncomingMessageSound,
+} from "@/lib/notificationSounds";
 import useChatStore from "@/store/useChatStore";
 import usePresenceStore from "@/store/usePresenceStore";
 
-/* -------------------- CONSTANTS -------------------- */
+const REFRESH_DELAY = 250;
+const MAX_RECENT_MESSAGES = 500;
 
-const REFRESH_DELAY = 150;
-
-/* -------------------- COMPONENT -------------------- */
+const getChat = useChatStore.getState;
+const getPresence = usePresenceStore.getState;
 
 export default function MessengerRealtime({ userId }) {
   useEffect(() => {
     if (!userId) {
-      usePresenceStore.getState().reset();
+      getPresence().reset();
       return;
     }
 
     let active = true;
-    let refreshTimer = null;
+    let connected = false;
     let hasSubscribed = false;
 
-    /* -------------------- INITIALIZE PRESENCE -------------------- */
+    let refreshTimer = null;
+    let processing = false;
 
-    void usePresenceStore
-      .getState()
-      .initialize(userId);
+    let pendingRefresh = false;
+    let pendingRecovery = false;
+    let pendingReadChatId = null;
 
-    /* -------------------- RESTRICTION REFRESH -------------------- */
+    const recentMessages = new Set();
+
+    void getPresence().initialize(userId);
+
+    /* -------------------- HELPERS -------------------- */
+
+    function isVisible() {
+      return document.visibilityState === "visible";
+    }
+
+    function hasPendingWork() {
+      return Boolean(
+        pendingRefresh ||
+        pendingRecovery ||
+        pendingReadChatId
+      );
+    }
+
+    /* -------------------- PRESENCE -------------------- */
 
     function refreshRestrictions(force = false) {
-      if (!active) return;
+      const presence = getPresence();
 
-      const presenceStore = usePresenceStore.getState();
-
-      if (presenceStore.userId !== userId) {
-        return;
-      }
-
-      void presenceStore.fetchRestrictedUsers({
-        force,
-      });
-    }
-
-    /* -------------------- CONVERSATION REFRESH -------------------- */
-
-    function scheduleRefresh() {
-      if (!active || refreshTimer !== null) {
-        return;
-      }
-
-      refreshTimer = setTimeout(() => {
-        refreshTimer = null;
-
-        if (!active) return;
-
-        void useChatStore
-          .getState()
-          .fetchConversations();
-
-      }, REFRESH_DELAY);
-    }
-
-    /* -------------------- MESSAGE HANDLING -------------------- */
-
-    function handleMessage(message) {
-      if (!active) return;
-
-      const store = useChatStore.getState();
-      const isActiveChat = message.conversation_id === store.activeChatId;
-
-      if (isActiveChat) {
-        store.receiveMessage(message);
-      }
-
-      const shouldMarkRead = isActiveChat && message.sender_id !== userId && document.visibilityState === "visible";
-
-      if (shouldMarkRead) {
-        void store.markRead(message.conversation_id);
-      } else {
-        scheduleRefresh();
+      if (active && presence.userId === userId) {
+        void presence.fetchRestrictedUsers({ force });
       }
     }
 
-    /* -------------------- PRESENCE SUBSCRIPTION -------------------- */
+    function handlePresence(users) {
+      const presence = getPresence();
 
-    const unsubscribePresence = subscribeToPresence(userId, (users) => {
-        if (!active) return;
+      if (active && presence.userId === userId) {
+        presence.setOnlineUsers(users);
+      }
+    }
 
-        const presenceStore = usePresenceStore.getState();
+    /* -------------------- SCHEDULING -------------------- */
 
-        if (presenceStore.userId !== userId) {
-          return;
-        }
-
-        presenceStore.setOnlineUsers(users);
-      });
-
-    /* -------------------- MESSAGE SUBSCRIPTION -------------------- */
-
-    const unsubscribeMessages =
-      subscribeToAllMessages(
-        userId,
-        handleMessage,
-        (status) => {
-          if (!active) return;
-
-          if (status === "SUBSCRIBED") {
-            scheduleRefresh();
-
-            // Refresh restrictions after reconnection,
-            // but avoid duplicating the initial request.
-            if (hasSubscribed) {
-              refreshRestrictions();
-            }
-
-            hasSubscribed = true;
-
-            const store = useChatStore.getState();
-
-            if (store.activeChatId) {
-              void store.syncMessages();
-            }
-
-            return;
-          }
-
-          if (
-            status === "CHANNEL_ERROR" || status === "TIMED_OUT"
-          ) {
-            console.warn("Message subscription status:", status);
-          }
-        }
-      );
-
-    /* -------------------- BROWSER VISIBILITY -------------------- */
-
-    function handleVisibilityChange() {
+    function scheduleUpdates() {
       if (
-        !active || document.visibilityState !== "visible"
+        !active ||
+        processing ||
+        refreshTimer !== null ||
+        !hasPendingWork()
       ) {
         return;
       }
 
-      // Uses the cached result if it is still valid.
-      refreshRestrictions();
+      refreshTimer = setTimeout(
+        flushUpdates,
+        REFRESH_DELAY
+      );
     }
 
-    /* -------------------- NETWORK RECONNECTION -------------------- */
+    function scheduleRecovery() {
+      pendingRecovery = true;
+      scheduleUpdates();
+    }
+
+    /* -------------------- BATCHED UPDATES -------------------- */
+
+    async function flushUpdates() {
+      refreshTimer = null;
+
+      if (!active || processing) return;
+
+      processing = true;
+
+      const recover = pendingRecovery;
+      const refresh = pendingRefresh;
+
+      let readChatId = pendingReadChatId;
+
+      pendingRecovery = false;
+      pendingRefresh = false;
+      pendingReadChatId = null;
+
+      try {
+        if (recover) {
+          const chatId = getChat().activeChatId;
+
+          if (chatId) {
+            const synced =
+              await getChat().syncMessages();
+
+            if (!active) return;
+
+            if (
+              synced &&
+              getChat().activeChatId === chatId &&
+              isVisible()
+            ) {
+              readChatId = chatId;
+            }
+          }
+        }
+
+        if (!active) return;
+
+        const canMarkRead =
+          readChatId &&
+          getChat().activeChatId === readChatId &&
+          isVisible();
+
+        if (canMarkRead) {
+          const refreshed =
+            await getChat().markRead(readChatId);
+
+          if (!active) return;
+
+          // markRead already refreshes summaries.
+          if (refreshed) return;
+        }
+
+        if (recover || refresh || readChatId) {
+          await getChat().fetchConversations({
+            force: true,
+          });
+        }
+      } catch (error) {
+        if (active) {
+          console.error(
+            "Messenger synchronization failed:",
+            error
+          );
+        }
+      } finally {
+        processing = false;
+
+        // Process events received while the previous
+        // synchronization was running.
+        scheduleUpdates();
+      }
+    }
+
+    /* -------------------- EVENT DEDUPLICATION -------------------- */
+
+    function isNewMessage(message) {
+      if (
+        !message?.id ||
+        !message.conversation_id ||
+        recentMessages.has(message.id)
+      ) {
+        return false;
+      }
+
+      recentMessages.add(message.id);
+
+      if (
+        recentMessages.size > MAX_RECENT_MESSAGES
+      ) {
+        recentMessages.delete(
+          recentMessages.values().next().value
+        );
+      }
+
+      return true;
+    }
+
+    /* -------------------- MESSAGES -------------------- */
+
+ function handleMessage(message) {
+  if (!active || !isNewMessage(message)) {
+    return;
+  }
+
+  const store = getChat();
+
+  const isActiveChat =
+    message.conversation_id ===
+    store.activeChatId;
+
+  const isOwnMessage =
+    message.sender_id === userId;
+
+  let inserted = true;
+
+  if (isActiveChat) {
+    inserted = store.receiveMessage(message);
+  }
+
+  if (!isOwnMessage && inserted) {
+    const conversation =
+      store.conversations.find(
+        (chat) =>
+          chat.id === message.conversation_id
+      );
+
+    playIncomingMessageSound({
+      message,
+      userId,
+      isActiveChat,
+      isGroup: conversation?.type === "group",
+    });
+  }
+
+  if (
+    isActiveChat &&
+    !isOwnMessage &&
+    isVisible()
+  ) {
+    pendingReadChatId =
+      message.conversation_id;
+  } else {
+    pendingRefresh = true;
+  }
+
+  scheduleUpdates();
+}
+
+    /* -------------------- CONNECTION -------------------- */
+
+    function handleStatus(status) {
+      if (!active) return;
+
+      if (status === "SUBSCRIBED") {
+        if (connected) return;
+
+        connected = true;
+
+        refreshRestrictions(hasSubscribed);
+
+        hasSubscribed = true;
+
+        scheduleRecovery();
+
+        return;
+      }
+
+      if (
+        status === "CHANNEL_ERROR" ||
+        status === "TIMED_OUT" ||
+        status === "CLOSED"
+      ) {
+        connected = false;
+
+        if (status !== "CLOSED") {
+          console.warn(
+            "Message subscription status:",
+            status
+          );
+        }
+      }
+    }
+
+    /* -------------------- BROWSER EVENTS -------------------- */
+
+    function handleVisibilityChange() {
+      if (!active || !isVisible()) return;
+
+      refreshRestrictions();
+
+      scheduleRecovery();
+    }
 
     function handleOnline() {
       if (!active) return;
 
-      refreshRestrictions(true);
-      scheduleRefresh();
+      refreshRestrictions();
+
+      scheduleRecovery();
     }
 
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    window.addEventListener("online", handleOnline);
+    function handleOffline() {
+      connected = false;
+    }
+
+    /* -------------------- SUBSCRIPTIONS -------------------- */
+
+    const unsubscribePresence = subscribeToPresence(
+      userId,
+      handlePresence
+    );
+
+    const unsubscribeMessages = subscribeToAllMessages(
+      userId,
+      handleMessage,
+      handleStatus
+    );
+
+    document.addEventListener(
+      "visibilitychange",
+      handleVisibilityChange
+    );
+
+    window.addEventListener(
+      "online",
+      handleOnline
+    );
+
+    window.addEventListener(
+      "offline",
+      handleOffline
+    );
 
     /* -------------------- CLEANUP -------------------- */
 
     return () => {
       active = false;
 
-      if (refreshTimer !== null) {
-        clearTimeout(refreshTimer);
-      }
+      clearTimeout(refreshTimer);
 
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-      window.removeEventListener("online", handleOnline);
+      recentMessages.clear();
+
+      document.removeEventListener(
+        "visibilitychange",
+        handleVisibilityChange
+      );
+
+      window.removeEventListener(
+        "online",
+        handleOnline
+      );
+
+      window.removeEventListener(
+        "offline",
+        handleOffline
+      );
 
       unsubscribePresence();
       unsubscribeMessages();
 
-      const presenceStore = usePresenceStore.getState();
+      const presence = getPresence();
 
-      // Preserve cached restrictions during remounts.
-      // Logout and account switching perform a full reset.
-      if (presenceStore.userId === userId) {
-        presenceStore.clearOnlineUsers();
+      if (presence.userId === userId) {
+        presence.clearOnlineUsers();
       }
     };
-
   }, [userId]);
 
   return null;

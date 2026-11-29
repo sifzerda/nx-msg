@@ -1,6 +1,5 @@
-// src/__tests__/useBlockStore.test.js
-
 /** @jest-environment node */
+// src/__tests__/useBlockStore.test.js
 
 import {
   describe,

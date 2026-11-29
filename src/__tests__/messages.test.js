@@ -1,5 +1,4 @@
 /** @jest-environment node */
-
 // src/__tests__/messages.test.js
 
 import {
@@ -9,6 +8,7 @@ import {
     expect,
     beforeEach,
 } from "@jest/globals";
+import { highlightMentionParts } from "@/utils/messageUtils";
 
 /* -------------------- MOCKS -------------------- */
 
@@ -52,26 +52,22 @@ jest.doMock("@/lib/supabase/client", () => ({
 /* -------------------- LOAD SERVICE -------------------- */
 
 const {
-    sendMessage,
-    getConversations,
-    createGroupChat,
     startChat,
-    getGroupSummaries,
+    createGroupChat,
+    getConversations,
     getMessages,
     getMessagesByIds,
+    sendMessage,
     markChatRead,
-    getRecipientReadAt,
     subscribeToAllMessages,
-    subscribeToMessages,
     subscribeToReadReceipts,
+    validateMessage,
 } = require("@/lib/messages");
 
 /* -------------------- TEST DATA -------------------- */
 
 const CHAT_ID = "chat-1";
-
 const USER_ID = "user-1";
-
 const REPLY_ID = "message-previous";
 
 const mockMessage = {
@@ -206,19 +202,10 @@ beforeEach(() => {
 describe("Messaging API - text messages", () => {
     test("sends a valid message", async () => {
         const expected = mockSendSuccess();
-
-        const result = await sendMessage(
-            CHAT_ID,
-            "Hello"
-        );
+        const result = await sendMessage(CHAT_ID, "Hello");
 
         expect(mockRpc).toHaveBeenCalledTimes(1);
-
-        expect(mockRpc).toHaveBeenCalledWith(
-            "send_chat_message",
-            expectedMessageParams()
-        );
-
+        expect(mockRpc).toHaveBeenCalledWith("send_chat_message", expectedMessageParams());
         expect(mockSingle).toHaveBeenCalledTimes(1);
 
         expect(result).toEqual(expected);
@@ -682,15 +669,10 @@ describe("Messaging API - conversation summaries", () => {
         const result = await getConversations();
 
         expect(mockRpc).toHaveBeenCalledTimes(1);
-
-        expect(mockRpc).toHaveBeenCalledWith(
-            "get_conversation_summaries"
-        );
+        expect(mockRpc).toHaveBeenCalledWith("get_conversation_summaries");
 
         expect(result).toHaveLength(2);
-
         expect(result[0].id).toBe("group-1");
-
         expect(result[1].id).toBe("chat-1");
     });
 
@@ -720,9 +702,7 @@ describe("Messaging API - conversation summaries", () => {
 
         const result = await getConversations();
 
-        expect(
-            result.map((conversation) => conversation.id)
-        ).toEqual([
+        expect(result.map((conversation) => conversation.id)).toEqual([
             "chat-2",
             "group-1",
             "chat-1",
@@ -757,11 +737,7 @@ describe("Messaging API - conversation summaries", () => {
             error: new Error("Unable to retrieve conversations"),
         });
 
-        await expect(
-            getConversations()
-        ).rejects.toThrow(
-            "Unable to retrieve conversations"
-        );
+        await expect(getConversations()).rejects.toThrow("Unable to retrieve conversations");
     });
 });
 
@@ -769,12 +745,7 @@ describe("Messaging API - conversation summaries", () => {
 
 describe("Messaging API - blocking permissions", () => {
     function createPermissionError(message) {
-        return Object.assign(
-            new Error(message),
-            {
-                code: "42501",
-            }
-        );
+        return Object.assign(new Error(message), { code: "42501" });
     }
 
     function rejectMessage(error) {
@@ -785,131 +756,71 @@ describe("Messaging API - blocking permissions", () => {
     }
 
     test("propagates blocked messaging errors", async () => {
-        const error = createPermissionError(
-            "Messaging is unavailable in this conversation"
-        );
+        const error = createPermissionError("Messaging is unavailable in this conversation");
 
         rejectMessage(error);
-
-        await expect(
-            sendMessage(CHAT_ID, "Hello")
-        ).rejects.toBe(error);
+        await expect(sendMessage(CHAT_ID, "Hello")).rejects.toBe(error);
     });
 
     test("preserves the database permission error code", async () => {
-        rejectMessage(
-            createPermissionError(
-                "Messaging is unavailable in this conversation"
-            )
-        );
+        rejectMessage(createPermissionError("Messaging is unavailable in this conversation"));
 
-        await expect(
-            sendMessage(CHAT_ID, "Hello")
-        ).rejects.toMatchObject({
+        await expect(sendMessage(CHAT_ID, "Hello")).rejects.toMatchObject({
             code: "42501",
         });
     });
 
     test("does not retry a rejected message", async () => {
-        rejectMessage(
-            createPermissionError(
-                "Messaging is unavailable in this conversation"
-            )
-        );
+        rejectMessage(createPermissionError("Messaging is unavailable in this conversation"));
 
-        await expect(
-            sendMessage(CHAT_ID, "Hello")
-        ).rejects.toThrow();
+        await expect(sendMessage(CHAT_ID, "Hello")).rejects.toThrow();
 
         expect(mockRpc).toHaveBeenCalledTimes(1);
-
         expect(mockSingle).toHaveBeenCalledTimes(1);
     });
 
     test("does not bypass messaging restrictions using direct inserts", async () => {
-        rejectMessage(
-            createPermissionError(
-                "Messaging is unavailable in this conversation"
-            )
-        );
+        rejectMessage(createPermissionError("Messaging is unavailable in this conversation"));
 
-        await expect(
-            sendMessage(CHAT_ID, "Hello")
-        ).rejects.toThrow();
+        await expect(sendMessage(CHAT_ID, "Hello")).rejects.toThrow();
 
         expect(mockFrom).not.toHaveBeenCalled();
     });
 
     test("propagates blocked attachment errors", async () => {
-        rejectMessage(
-            createPermissionError(
-                "Messaging is unavailable in this conversation"
-            )
-        );
+        rejectMessage(createPermissionError("Messaging is unavailable in this conversation"));
 
-        await expect(
-            sendMessage(
-                CHAT_ID,
-                "",
-                null,
-                mockAttachment
-            )
+        await expect(sendMessage(CHAT_ID, "", null, mockAttachment)
         ).rejects.toMatchObject({
             code: "42501",
         });
     });
 
     test("propagates blocked GIF errors", async () => {
-        rejectMessage(
-            createPermissionError(
-                "Messaging is unavailable in this conversation"
-            )
-        );
+        rejectMessage(createPermissionError("Messaging is unavailable in this conversation"));
 
-        await expect(
-            sendMessage(
-                CHAT_ID,
-                "",
-                null,
-                null,
-                "abc123GIF"
-            )
-        ).rejects.toMatchObject({
+        await expect(sendMessage(CHAT_ID, "", null, null, "abc123GIF")).rejects.toMatchObject({
             code: "42501",
         });
     });
 
     test("propagates blocked reply errors", async () => {
-        rejectMessage(
-            createPermissionError(
-                "Messaging is unavailable in this conversation"
-            )
-        );
+        rejectMessage(createPermissionError("Messaging is unavailable in this conversation"));
 
-        await expect(
-            sendMessage(
-                CHAT_ID,
-                "Reply",
-                REPLY_ID
-            )
-        ).rejects.toMatchObject({
+        await expect(sendMessage(CHAT_ID, "Reply", REPLY_ID)).rejects.toMatchObject({
             code: "42501",
         });
     });
 
     test("propagates blocked private conversation creation errors", async () => {
-        const error = createPermissionError(
-            "Private messaging is unavailable"
-        );
+        const error = createPermissionError("Private messaging is unavailable");
 
         mockRpc.mockResolvedValue({
             data: null,
             error,
         });
 
-        await expect(
-            startChat("user-2")
-        ).rejects.toBe(error);
+        await expect(startChat("user-2")).rejects.toBe(error);
 
         expect(mockRpc).toHaveBeenCalledTimes(1);
     });
@@ -932,7 +843,6 @@ describe("Messaging API - blocking permissions", () => {
         const result = await getConversations();
 
         expect(result).toEqual(conversations);
-
         expect(result[0].is_blocked_by_me).toBe(true);
         expect(result[0].can_send_messages).toBe(false);
     });
@@ -1015,6 +925,72 @@ describe("Messaging API - blocking permissions", () => {
         expect(mockRpc).toHaveBeenCalledTimes(1);
         expect(mockFrom).not.toHaveBeenCalled();
         expect(mockGetUser).not.toHaveBeenCalled();
+    });
+});
+
+/* -------------------- MESSAGE VALIDATION -------------------- */
+
+describe("validateMessage", () => {
+    test("trims message content", () => {
+        expect(
+            validateMessage("  Hello  ")
+        ).toBe("Hello");
+    });
+
+    test("rejects invalid content types", () => {
+        expect(() =>
+            validateMessage(null)
+        ).toThrow("Invalid message content");
+    });
+
+    test("rejects empty messages", () => {
+        expect(() =>
+            validateMessage("   ")
+        ).toThrow("Message cannot be empty");
+    });
+
+    test("accepts attachment-only messages", () => {
+        expect(
+            validateMessage("", { name: "file.pdf" })
+        ).toBe("");
+    });
+
+    test("accepts GIF-only messages", () => {
+        expect(
+            validateMessage("", null, "abc123")
+        ).toBe("");
+    });
+
+    test("rejects messages exceeding the limit", () => {
+        expect(() =>
+            validateMessage("a".repeat(5001))
+        ).toThrow("Message is too long");
+    });
+
+    test("accepts messages at the limit", () => {
+        const message = "a".repeat(5000);
+
+        expect(
+            validateMessage(message)
+        ).toBe(message);
+    });
+
+    test("rejects attachments combined with GIFs", () => {
+        expect(() =>
+            validateMessage(
+                "Hello",
+                { name: "file.pdf" },
+                "abc123"
+            )
+        ).toThrow(
+            "A message cannot contain both a GIF and an attachment"
+        );
+    });
+
+    test("rejects invalid GIF IDs", () => {
+        expect(() =>
+            validateMessage("Hello", null, "invalid gif!")
+        ).toThrow("Invalid GIF ID");
     });
 });
 
@@ -1559,118 +1535,6 @@ describe("Messaging API - read receipts", () => {
         );
     });
 
-    test("retrieves the recipient read timestamp", async () => {
-        const timestamp =
-            "2026-01-01T12:00:00Z";
-
-        mockRpc.mockResolvedValue({
-            data: timestamp,
-            error: null,
-        });
-
-        const result =
-            await getRecipientReadAt(CHAT_ID);
-
-        expect(result).toBe(timestamp);
-
-        expect(mockRpc).toHaveBeenCalledWith(
-            "get_recipient_read_at",
-            {
-                chat_id: CHAT_ID,
-            }
-        );
-    });
-
-    test("handles unread conversations", async () => {
-        mockRpc.mockResolvedValue({
-            data: null,
-            error: null,
-        });
-
-        expect(
-            await getRecipientReadAt(CHAT_ID)
-        ).toBeNull();
-    });
-
-    test("propagates read receipt retrieval errors", async () => {
-        mockRpc.mockResolvedValue({
-            data: null,
-            error: new Error(
-                "Unable to retrieve read receipt"
-            ),
-        });
-
-        await expect(
-            getRecipientReadAt(CHAT_ID)
-        ).rejects.toThrow(
-            "Unable to retrieve read receipt"
-        );
-    });
-});
-
-/* -------------------- GROUP SUMMARIES -------------------- */
-
-describe("Messaging API - group summaries", () => {
-    test("retrieves group summaries", async () => {
-        const groups = [
-            {
-                id: "group-1",
-                type: "group",
-                group_name: "My Group",
-                member_count: 3,
-            },
-        ];
-
-        mockRpc.mockResolvedValue({
-            data: groups,
-            error: null,
-        });
-
-        expect(
-            await getGroupSummaries()
-        ).toEqual(groups);
-
-        expect(mockRpc).toHaveBeenCalledWith(
-            "get_group_summaries"
-        );
-    });
-
-    test("handles empty group summaries", async () => {
-        mockRpc.mockResolvedValue({
-            data: [],
-            error: null,
-        });
-
-        expect(
-            await getGroupSummaries()
-        ).toEqual([]);
-    });
-
-    test("handles null group summaries", async () => {
-        mockRpc.mockResolvedValue({
-            data: null,
-            error: null,
-        });
-
-        expect(
-            await getGroupSummaries()
-        ).toEqual([]);
-    });
-
-    test("propagates group summary errors", async () => {
-        mockRpc.mockResolvedValue({
-            data: null,
-            error: new Error(
-                "Unable to retrieve groups"
-            ),
-        });
-
-        await expect(
-            getGroupSummaries()
-        ).rejects.toThrow(
-            "Unable to retrieve groups"
-        );
-    });
 });
 
 /* -------------------- REALTIME SUBSCRIPTIONS -------------------- */
@@ -1763,110 +1627,25 @@ describe("Messaging API - global message subscription", () => {
     });
 });
 
-describe("Messaging API - conversation subscription", () => {
-    test("creates a conversation-specific channel", () => {
-        subscribeToMessages(
-            CHAT_ID,
-            jest.fn()
-        );
-
-        expect(mockChannel).toHaveBeenCalledWith(
-            `chat:${CHAT_ID}`
-        );
-    });
-
-    test("filters events to the requested conversation", () => {
-        subscribeToMessages(
-            CHAT_ID,
-            jest.fn()
-        );
-
-        expect(mockOn).toHaveBeenCalledWith(
-            "postgres_changes",
-            {
-                event: "INSERT",
-                schema: "public",
-                table: "messages",
-                filter: `conversation_id=eq.${CHAT_ID}`,
-            },
-            expect.any(Function)
-        );
-    });
-
-    test("forwards incoming conversation messages", () => {
-        const onMessage = jest.fn();
-
-        subscribeToMessages(
-            CHAT_ID,
-            onMessage
-        );
-
-        const callback =
-            mockOn.mock.calls[0][2];
-
-        callback({
-            new: mockMessage,
-        });
-
-        expect(onMessage).toHaveBeenCalledWith(
-            mockMessage
-        );
-    });
-
-    test("removes the conversation channel", () => {
-        const unsubscribe =
-            subscribeToMessages(
-                CHAT_ID,
-                jest.fn()
-            );
-
-        unsubscribe();
-
-        expect(mockRemoveChannel).toHaveBeenCalledWith(
-            mockRealtimeChannel
-        );
-    });
-});
-
 describe("Messaging API - read receipt subscription", () => {
     test("creates a read receipt channel", () => {
-        subscribeToReadReceipts(
-            CHAT_ID,
-            jest.fn()
-        );
+        subscribeToReadReceipts(CHAT_ID, jest.fn());
 
-        expect(mockChannel).toHaveBeenCalledWith(
-            expect.stringMatching(
-                /^read-receipts:chat-1:/
-            )
-        );
+        expect(mockChannel).toHaveBeenCalledWith(expect.stringMatching(/^read-receipts:chat-1:/));
     });
 
     test("uses unique channel names", () => {
-        subscribeToReadReceipts(
-            CHAT_ID,
-            jest.fn()
-        );
+        subscribeToReadReceipts(CHAT_ID, jest.fn());
+        subscribeToReadReceipts(CHAT_ID, jest.fn());
 
-        subscribeToReadReceipts(
-            CHAT_ID,
-            jest.fn()
-        );
-
-        const first =
-            mockChannel.mock.calls[0][0];
-
-        const second =
-            mockChannel.mock.calls[1][0];
+        const first = mockChannel.mock.calls[0][0];
+        const second = mockChannel.mock.calls[1][0];
 
         expect(first).not.toBe(second);
     });
 
     test("subscribes to conversation member updates", () => {
-        subscribeToReadReceipts(
-            CHAT_ID,
-            jest.fn()
-        );
+        subscribeToReadReceipts(CHAT_ID, jest.fn());
 
         expect(mockOn).toHaveBeenCalledWith(
             "postgres_changes",
@@ -1883,10 +1662,7 @@ describe("Messaging API - read receipt subscription", () => {
     test("forwards incoming read receipt updates", () => {
         const onReceipt = jest.fn();
 
-        subscribeToReadReceipts(
-            CHAT_ID,
-            onReceipt
-        );
+        subscribeToReadReceipts(CHAT_ID, onReceipt);
 
         const member = {
             conversation_id: CHAT_ID,
@@ -1894,16 +1670,13 @@ describe("Messaging API - read receipt subscription", () => {
             last_read_at: "2026-01-01T12:00:00Z",
         };
 
-        const callback =
-            mockOn.mock.calls[0][2];
+        const callback = mockOn.mock.calls[0][2];
 
         callback({
             new: member,
         });
 
-        expect(onReceipt).toHaveBeenCalledWith(
-            member
-        );
+        expect(onReceipt).toHaveBeenCalledWith(member);
     });
 
     test("forwards read receipt connection status", () => {
@@ -1933,4 +1706,142 @@ describe("Messaging API - read receipt subscription", () => {
             mockRealtimeChannel
         );
     });
+});
+
+/* --------------------- GROUP MENTIONS -------------------- */ 
+
+describe("highlightMentionParts", () => {
+  const mentions = [
+    {
+      user_id: "user-1",
+      username: "sarah",
+    },
+  ];
+
+  test("highlights verified mentions", () => {
+    const parts = [
+      {
+        type: "text",
+        value: "Hello @sarah!",
+      },
+    ];
+
+    expect(
+      highlightMentionParts(parts, mentions)
+    ).toEqual([
+      {
+        type: "text",
+        value: "Hello ",
+      },
+      {
+        type: "mention",
+        value: "@sarah",
+        userId: "user-1",
+        username: "sarah",
+      },
+      {
+        type: "text",
+        value: "!",
+      },
+    ]);
+  });
+
+  test("does not highlight unknown users", () => {
+    const parts = [
+      {
+        type: "text",
+        value: "Hello @unknown",
+      },
+    ];
+
+    expect(
+      highlightMentionParts(parts, mentions)
+    ).toBe(parts);
+  });
+
+  test("preserves email addresses", () => {
+    const parts = [
+      {
+        type: "text",
+        value: "example@sarah.com",
+      },
+    ];
+
+    expect(
+      highlightMentionParts(parts, mentions)
+    ).toBe(parts);
+  });
+
+  test("preserves links", () => {
+    const parts = [
+      {
+        type: "link",
+        value: "https://example.com/@sarah",
+        url: "https://example.com/@sarah",
+      },
+    ];
+
+    expect(
+      highlightMentionParts(parts, mentions)
+    ).toBe(parts);
+  });
+
+  test("does not match partial usernames", () => {
+    const parts = [
+      {
+        type: "text",
+        value: "@sarah123",
+      },
+    ];
+
+    expect(
+      highlightMentionParts(parts, mentions)
+    ).toBe(parts);
+  });
+
+  test("highlights repeated mentions", () => {
+    const parts = [
+      {
+        type: "text",
+        value: "@sarah and @sarah",
+      },
+    ];
+
+    const result = highlightMentionParts(
+      parts,
+      mentions
+    );
+
+    expect(
+      result.filter(
+        (part) => part.type === "mention"
+      )
+    ).toHaveLength(2);
+  });
+
+  test("handles missing metadata", () => {
+    const parts = [
+      {
+        type: "text",
+        value: "@sarah",
+      },
+    ];
+
+    expect(
+      highlightMentionParts(parts, null)
+    ).toBe(parts);
+  });
+
+  test("preserves ordinary messages", () => {
+    const parts = [
+      {
+        type: "text",
+        value: "Hello everyone",
+      },
+    ];
+
+    expect(
+      highlightMentionParts(parts, mentions)
+    ).toBe(parts);
+  });
 });

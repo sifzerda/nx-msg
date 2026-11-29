@@ -1,7 +1,4 @@
-/**
- * @jest-environment node
- */
-
+/* @jest-environment node */
 // src/__tests__/safeFetch.test.js
 
 import {
