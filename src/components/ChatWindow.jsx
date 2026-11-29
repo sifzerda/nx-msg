@@ -90,40 +90,99 @@ function setReplyTo(message) {
   useChatStore.getState().setReplyTo(message);
 }
 
-function getGroupReadSummary(
-  members,
-  createdAt
-) {
+function createReceiptIndex(members) {
+  const joinedTimes = [];
+  const readTimes = [];
+  const invalidReadJoinTimes = [];
+
+  for (const member of members) {
+    const { joinedTime, readTime } = member;
+
+    if (
+      !Number.isFinite(joinedTime) ||
+      joinedTime <= 0
+    ) {
+      continue;
+    }
+
+    joinedTimes.push(joinedTime);
+
+    if (
+      Number.isFinite(readTime) &&
+      readTime >= joinedTime
+    ) {
+      readTimes.push(readTime);
+    } else {
+      invalidReadJoinTimes.push(joinedTime);
+    }
+  }
+
+  const ascending = (a, b) => a - b;
+
+  return {
+    joinedTimes: joinedTimes.sort(ascending),
+    readTimes: readTimes.sort(ascending),
+    invalidReadJoinTimes:
+      invalidReadJoinTimes.sort(ascending),
+  };
+}
+
+function lowerBound(values, target) {
+  let left = 0;
+  let right = values.length;
+
+  while (left < right) {
+    const middle = (left + right) >>> 1;
+
+    if (values[middle] < target) {
+      left = middle + 1;
+    } else {
+      right = middle;
+    }
+  }
+
+  return left;
+}
+
+function upperBound(values, target) {
+  let left = 0;
+  let right = values.length;
+
+  while (left < right) {
+    const middle = (left + right) >>> 1;
+
+    if (values[middle] <= target) {
+      left = middle + 1;
+    } else {
+      right = middle;
+    }
+  }
+
+  return left;
+}
+
+function getGroupReadSummary(index, createdAt) {
   const messageTime = Date.parse(createdAt);
 
   if (!Number.isFinite(messageTime)) {
     return null;
   }
 
-  let total = 0;
-  let read = 0;
+  const total = upperBound(
+    index.joinedTimes,
+    messageTime
+  );
 
-  for (const member of members) {
-    if (
-      !member.joinedTime ||
-      member.joinedTime > messageTime
-    ) {
-      continue;
-    }
-
-    total++;
-
-    if (
-      member.readTime > 0 &&
-      member.readTime >= messageTime
-    ) {
-      read++;
-    }
-  }
+  const unread =
+    lowerBound(index.readTimes, messageTime) +
+    upperBound(
+      index.invalidReadJoinTimes,
+      messageTime
+    );
 
   return {
-    read,
     total,
+    read: Math.max(0, total - unread),
   };
 }
 
@@ -250,9 +309,13 @@ function useGroupProfiles({
             const previous = current[id];
 
             if (
-              previous &&
-              previous.display_name === profile?.display_name &&
-              previous.username === profile?.username
+              previous === profile ||
+              (
+                previous &&
+                profile &&
+                previous.display_name === profile.display_name &&
+                previous.username === profile.username
+              )
             ) {
               continue;
             }
@@ -283,13 +346,19 @@ function useGroupProfiles({
     };
   }, [senderKey]);
 
-  return useMemo(
-    () => ({
+  return useMemo(() => {
+    if (!Object.keys(historicalProfiles).length) {
+      return memberProfiles;
+    }
+
+    return {
       ...historicalProfiles,
       ...memberProfiles,
-    }),
-    [historicalProfiles, memberProfiles]
-  );
+    };
+  }, [
+    historicalProfiles,
+    memberProfiles,
+  ]);
 }
 
 /* -------------------- MESSAGE ROW -------------------- */
@@ -370,14 +439,27 @@ const MessageList = memo(function MessageList({
     [messages]
   );
 
-  const groupReadSummaries = useMemo(() => {
-    const summaries = new Map();
-
+  const receiptIndex = useMemo(() => {
     if (
       !isGroup ||
       membershipLoading ||
       membershipError
     ) {
+      return null;
+    }
+
+    return createReceiptIndex(receiptMembers);
+  }, [
+    isGroup,
+    receiptMembers,
+    membershipLoading,
+    membershipError,
+  ]);
+
+  const groupReadSummaries = useMemo(() => {
+    const summaries = new Map();
+
+    if (!receiptIndex) {
       return summaries;
     }
 
@@ -387,7 +469,7 @@ const MessageList = memo(function MessageList({
       }
 
       const summary = getGroupReadSummary(
-        receiptMembers,
+        receiptIndex,
         message.created_at
       );
 
@@ -400,10 +482,7 @@ const MessageList = memo(function MessageList({
   }, [
     messages,
     userId,
-    isGroup,
-    receiptMembers,
-    membershipLoading,
-    membershipError,
+    receiptIndex,
   ]);
 
   const onReply = canSendMessages
@@ -663,31 +742,24 @@ function ChatSession({
     error,
     replyTo,
   } = useChatStore(
-    useShallow((state) => ({
-      messages:
-        state.activeChatId === conversationId
+    useShallow((state) => {
+      const active =
+        state.activeChatId === conversationId;
+
+      return {
+        messages: active
           ? state.messages
           : EMPTY_ARRAY,
 
-      chat: state.conversations.find(
-        (item) => item.id === conversationId
-      ),
+        chat: state.conversations.find(
+          (item) => item.id === conversationId
+        ),
 
-      loading:
-        state.activeChatId === conversationId
-          ? state.loading
-          : false,
-
-      error:
-        state.activeChatId === conversationId
-          ? state.error
-          : null,
-
-      replyTo:
-        state.activeChatId === conversationId
-          ? state.replyTo
-          : null,
-    }))
+        loading: active && state.loading,
+        error: active ? state.error : null,
+        replyTo: active ? state.replyTo : null,
+      };
+    })
   );
 
   const isGroup = chat?.type === "group";

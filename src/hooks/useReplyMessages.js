@@ -18,33 +18,38 @@ const BATCH_SIZE = 100;
 
 /* -------------------- HELPERS -------------------- */
 
-function createMessageMap(messages) {
-  return new Map(
-    messages.map((message) => [
-      message.id,
-      message,
-    ])
-  );
-}
+function indexMessages(messages) {
+  const messageMap = new Map();
+  const requiredIds = new Set();
 
-function getMissingKey(
-  messages,
-  messageMap,
-  cachedMessages
-) {
-  const ids = new Set();
+  for (const message of messages) {
+    messageMap.set(message.id, message);
 
-  for (const { reply_to_id: id } of messages) {
-    if (
-      id &&
-      !messageMap.has(id) &&
-      !cachedMessages.has(id)
-    ) {
-      ids.add(id);
+    if (message.reply_to_id) {
+      requiredIds.add(message.reply_to_id);
     }
   }
 
-  return [...ids].sort().join(",");
+  return {
+    messageMap,
+    requiredIds,
+  };
+}
+
+function getMissingKey(
+  requiredIds,
+  messageMap,
+  cache
+) {
+  const missing = [];
+
+  for (const id of requiredIds) {
+    if (!messageMap.has(id) && !cache.has(id)) {
+      missing.push(id);
+    }
+  }
+
+  return missing.sort().join(",");
 }
 
 function pruneCache(cache, requiredIds) {
@@ -59,6 +64,78 @@ function pruneCache(cache, requiredIds) {
       break;
     }
   }
+}
+
+function requestMessages(
+  requests,
+  conversationId,
+  ids
+) {
+  const pending = new Set();
+  const missing = [];
+
+  for (const id of ids) {
+    const request = requests.get(
+      `${conversationId}:${id}`
+    );
+
+    if (request) {
+      pending.add(request);
+    } else {
+      missing.push(id);
+    }
+  }
+
+  for (
+    let offset = 0;
+    offset < missing.length;
+    offset += BATCH_SIZE
+  ) {
+    const batch = missing.slice(
+      offset,
+      offset + BATCH_SIZE
+    );
+
+    const request = Promise.resolve()
+      .then(() =>
+        getMessagesByIds(conversationId, batch)
+      )
+      .then((messages) => {
+        const result = new Map();
+
+        for (const id of batch) {
+          result.set(id, null);
+        }
+
+        for (const message of messages) {
+          if (result.has(message.id)) {
+            result.set(message.id, message);
+          }
+        }
+
+        return result;
+      })
+      .finally(() => {
+        for (const id of batch) {
+          const key = `${conversationId}:${id}`;
+
+          if (requests.get(key) === request) {
+            requests.delete(key);
+          }
+        }
+      });
+
+    for (const id of batch) {
+      requests.set(
+        `${conversationId}:${id}`,
+        request
+      );
+    }
+
+    pending.add(request);
+  }
+
+  return pending;
 }
 
 /* -------------------- HOOK -------------------- */
@@ -79,139 +156,71 @@ export default function useReplyMessages(
       ? cached.messages
       : EMPTY_MAP;
 
-  const messageMap = useMemo(
-    () => createMessageMap(messages),
-    [messages]
-  );
-
-  const requiredIds = useMemo(
-    () =>
-      new Set(
-        messages
-          .map((message) => message.reply_to_id)
-          .filter(Boolean)
-      ),
+  const {
+    messageMap,
+    requiredIds,
+  } = useMemo(
+    () => indexMessages(messages),
     [messages]
   );
 
   const missingKey = useMemo(
     () =>
       getMissingKey(
-        messages,
+        requiredIds,
         messageMap,
         cachedMessages
       ),
-    [messages, messageMap, cachedMessages]
+    [requiredIds, messageMap, cachedMessages]
   );
 
   useEffect(() => {
     if (!conversationId || !missingKey) return;
 
-    let cancelled = false;
+    let active = true;
 
-    const requests = requestsRef.current;
-
-    const ids = missingKey.split(",");
-
-    const missingIds = ids.filter(
-      (id) =>
-        !requests.has(`${conversationId}:${id}`)
+    const pending = requestMessages(
+      requestsRef.current,
+      conversationId,
+      missingKey.split(",")
     );
 
-    /* -------------------- CREATE REQUESTS -------------------- */
-
-    for (
-      let offset = 0;
-      offset < missingIds.length;
-      offset += BATCH_SIZE
-    ) {
-      const batch = missingIds.slice(
-        offset,
-        offset + BATCH_SIZE
-      );
-
-      const request = Promise.resolve()
-        .then(() =>
-          getMessagesByIds(
-            conversationId,
-            batch
-          )
-        )
-        .then((result) => {
-          const found = createMessageMap(result);
-
-          return new Map(
-            batch.map((id) => [
-              id,
-              found.get(id) ?? null,
-            ])
-          );
-        })
-        .finally(() => {
-          for (const id of batch) {
-            const key = `${conversationId}:${id}`;
-
-            if (requests.get(key) === request) {
-              requests.delete(key);
-            }
-          }
-        });
-
-      for (const id of batch) {
-        requests.set(
-          `${conversationId}:${id}`,
-          request
-        );
-      }
-    }
-
-    /* -------------------- REUSE REQUESTS -------------------- */
-
-    const pending = [
-      ...new Set(
-        ids
-          .map((id) =>
-            requests.get(
-              `${conversationId}:${id}`
-            )
-          )
-          .filter(Boolean)
-      ),
-    ];
-
-    async function loadMissingMessages() {
+    async function loadMessages() {
       const results = await Promise.allSettled(
         pending
       );
 
-      if (cancelled) return;
+      if (!active) return;
 
-      const successful = [];
+      const resolved = new Map();
 
       for (const result of results) {
-        if (result.status === "fulfilled") {
-          successful.push(result.value);
-        } else {
+        if (result.status === "rejected") {
           console.error(
             "Failed to load quoted messages:",
             result.reason
           );
+
+          continue;
+        }
+
+        for (const [id, message] of result.value) {
+          resolved.set(id, message);
         }
       }
 
-      if (!successful.length) return;
+      if (!resolved.size) return;
 
       setCached((current) => {
-        const next = new Map(
+        const previous =
           current.conversationId === conversationId
             ? current.messages
-            : EMPTY_MAP
-        );
+            : EMPTY_MAP;
 
-        for (const result of successful) {
-          for (const [id, message] of result) {
-            next.set(id, message);
-          }
+        const next = new Map(previous);
+
+        for (const [id, message] of resolved) {
+          next.set(id, message);
         }
 
         pruneCache(next, requiredIds);
@@ -223,10 +232,10 @@ export default function useReplyMessages(
       });
     }
 
-    void loadMissingMessages();
+    void loadMessages();
 
     return () => {
-      cancelled = true;
+      active = false;
     };
   }, [
     conversationId,
@@ -234,14 +243,25 @@ export default function useReplyMessages(
     requiredIds,
   ]);
 
-  /* -------------------- RESOLVED MESSAGES -------------------- */
+  return useMemo(() => {
+    if (!requiredIds.size) {
+      return EMPTY_MAP;
+    }
 
-  return useMemo(
-    () =>
-      new Map([
-        ...cachedMessages,
-        ...messageMap,
-      ]),
-    [cachedMessages, messageMap]
-  );
+    const resolved = new Map();
+
+    for (const id of requiredIds) {
+      if (messageMap.has(id)) {
+        resolved.set(id, messageMap.get(id));
+      } else if (cachedMessages.has(id)) {
+        resolved.set(id, cachedMessages.get(id));
+      }
+    }
+
+    return resolved;
+  }, [
+    requiredIds,
+    messageMap,
+    cachedMessages,
+  ]);
 }

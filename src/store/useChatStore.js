@@ -15,9 +15,11 @@ import { uploadAttachment } from "@/lib/extras/attachments";
 
 /* -------------------- INITIAL STATE -------------------- */
 
+const EMPTY_ARRAY = Object.freeze([]);
+
 const CHAT_STATE = {
   activeChatId: null,
-  messages: [],
+  messages: EMPTY_ARRAY,
   loading: false,
   error: null,
   replyTo: null,
@@ -25,7 +27,7 @@ const CHAT_STATE = {
 
 const INITIAL_STATE = {
   ...CHAT_STATE,
-  conversations: [],
+  conversations: EMPTY_ARRAY,
   sending: false,
 };
 
@@ -57,18 +59,24 @@ function compareMessages(a, b) {
 }
 
 function mergeMessages(existing, incoming) {
-  const unique = new Map(
-    incoming.map((message) => [message.id, message])
+  if (!incoming.length) return existing;
+
+  const knownIds = new Set(
+    existing.map((message) => message.id)
   );
 
-  // Existing Realtime data takes precedence.
-  for (const message of existing) {
-    unique.set(message.id, message);
+  const additions = [];
+
+  for (const message of incoming) {
+    if (knownIds.has(message.id)) continue;
+
+    knownIds.add(message.id);
+    additions.push(message);
   }
 
-  const next = [...unique.values()].sort(compareMessages);
+  if (!additions.length) return existing;
 
-  return sameItems(existing, next) ? existing : next;
+  return [...existing, ...additions].sort(compareMessages);
 }
 
 function insertMessage(messages, message) {
@@ -163,9 +171,11 @@ const useChatStore = create((set, get) => {
   }
 
   function setError(error, fallback) {
-    set({
-      error: error?.message || fallback,
-    });
+    const message = error?.message || fallback;
+
+    if (get().error !== message) {
+      set({ error: message });
+    }
   }
 
   /* -------------------- CONVERSATIONS -------------------- */
@@ -285,163 +295,155 @@ const useChatStore = create((set, get) => {
 
   /* -------------------- SYNCHRONISE MESSAGES -------------------- */
 
-  /* -------------------- SYNCHRONISE MESSAGES -------------------- */
+  function syncMessages() {
+    const chatId = get().activeChatId;
 
-function syncMessages() {
-  const chatId = get().activeChatId;
+    if (!chatId) {
+      return Promise.resolve(false);
+    }
 
-  if (!chatId) {
-    return Promise.resolve(false);
+    const currentRequestId = chatRequestId;
+
+    if (
+      messageSyncRequest?.chatId === chatId &&
+      messageSyncRequest?.requestId === currentRequestId
+    ) {
+      return messageSyncRequest.promise;
+    }
+
+    const isCurrent = createChatGuard(chatId);
+
+    const entry = {
+      chatId,
+      requestId: currentRequestId,
+      promise: null,
+    };
+
+    entry.promise = Promise.resolve()
+      .then(async () => {
+        if (!isCurrent()) return false;
+
+        const incoming = await getMessages(chatId);
+
+        if (!isCurrent()) return false;
+
+        updateMessages(incoming);
+
+        return true;
+      })
+      .catch((error) => {
+        if (isCurrent()) {
+          console.error(
+            "Failed to synchronise messages:",
+            error
+          );
+        }
+
+        return false;
+      })
+      .finally(() => {
+        if (messageSyncRequest === entry) {
+          messageSyncRequest = null;
+        }
+      });
+
+    messageSyncRequest = entry;
+
+    return entry.promise;
   }
 
-  const currentRequestId = chatRequestId;
+  /* -------------------- RECEIVE MESSAGE -------------------- */
 
-  if (
-    messageSyncRequest?.chatId === chatId &&
-    messageSyncRequest?.requestId === currentRequestId
-  ) {
-    return messageSyncRequest.promise;
-  }
+  function receiveMessage(message) {
+    const { activeChatId, messages } = get();
 
-  const isCurrent = createChatGuard(chatId);
-
-  const entry = {
-    chatId,
-    requestId: currentRequestId,
-    promise: null,
-  };
-
-  entry.promise = Promise.resolve()
-    .then(async () => {
-      if (!isCurrent()) return false;
-
-      const incoming = await getMessages(chatId);
-
-      if (!isCurrent()) return false;
-
-      updateMessages(incoming);
-
-      return true;
-    })
-    .catch((error) => {
-      if (isCurrent()) {
-        console.error(
-          "Failed to synchronise messages:",
-          error
-        );
-      }
-
+    if (
+      !activeChatId ||
+      !message?.id ||
+      message.conversation_id !== activeChatId
+    ) {
       return false;
-    })
-    .finally(() => {
-      if (messageSyncRequest === entry) {
-        messageSyncRequest = null;
-      }
-    });
+    }
 
-  messageSyncRequest = entry;
+    const next = insertMessage(messages, message);
 
-  return entry.promise;
-}
+    if (next === messages) return false;
 
-  /* -------------------- RECEIVE MESSAGE -------------------- */
+    set({ messages: next });
 
-  /* -------------------- RECEIVE MESSAGE -------------------- */
-
-function receiveMessage(message) {
-  const state = get();
-
-  if (
-    !message?.id ||
-    message.conversation_id !== state.activeChatId
-  ) {
-    return false;
+    return true;
   }
-
-  const messages = insertMessage(
-    state.messages,
-    message
-  );
-
-  if (messages === state.messages) {
-    return false;
-  }
-
-  set({ messages });
-
-  return true;
-}
 
   /* -------------------- READ RECEIPTS -------------------- */
 
-function markRead(chatId) {
-  if (!chatId) {
-    return Promise.resolve(false);
+  function markRead(chatId) {
+    if (!chatId) {
+      return Promise.resolve(false);
+    }
+
+    const existing = readRequests.get(chatId);
+
+    if (existing) {
+      existing.pending = true;
+      return existing.promise;
+    }
+
+    const currentGeneration = generation;
+
+    const entry = {
+      pending: false,
+      promise: null,
+    };
+
+    entry.promise = Promise.resolve()
+      .then(async () => {
+        while (currentGeneration === generation) {
+          entry.pending = false;
+
+          await markChatRead(chatId);
+
+          if (currentGeneration !== generation) {
+            return false;
+          }
+
+          if (entry.pending) continue;
+
+          const refreshed =
+            await get().fetchConversations({
+              force: true,
+            });
+
+          if (currentGeneration !== generation) {
+            return false;
+          }
+
+          if (!entry.pending) {
+            return refreshed === true;
+          }
+        }
+
+        return false;
+      })
+      .catch((error) => {
+        if (currentGeneration === generation) {
+          setError(
+            error,
+            "Failed to mark messages as read"
+          );
+        }
+
+        return false;
+      })
+      .finally(() => {
+        if (readRequests.get(chatId) === entry) {
+          readRequests.delete(chatId);
+        }
+      });
+
+    readRequests.set(chatId, entry);
+
+    return entry.promise;
   }
-
-  const existing = readRequests.get(chatId);
-
-  if (existing) {
-    existing.pending = true;
-    return existing.promise;
-  }
-
-  const currentGeneration = generation;
-
-  const entry = {
-    pending: false,
-    promise: null,
-  };
-
-  entry.promise = Promise.resolve()
-    .then(async () => {
-      while (currentGeneration === generation) {
-        entry.pending = false;
-
-        await markChatRead(chatId);
-
-        if (currentGeneration !== generation) {
-          return false;
-        }
-
-        if (entry.pending) continue;
-
-        const refreshed =
-          await get().fetchConversations({
-            force: true,
-          });
-
-        if (currentGeneration !== generation) {
-          return false;
-        }
-
-        if (!entry.pending) {
-          return refreshed === true;
-        }
-      }
-
-      return false;
-    })
-    .catch((error) => {
-      if (currentGeneration === generation) {
-        setError(
-          error,
-          "Failed to mark messages as read"
-        );
-      }
-
-      return false;
-    })
-    .finally(() => {
-      if (readRequests.get(chatId) === entry) {
-        readRequests.delete(chatId);
-      }
-    });
-
-  readRequests.set(chatId, entry);
-
-  return entry.promise;
-}
 
   /* -------------------- SEND MESSAGE -------------------- */
 
@@ -589,41 +591,48 @@ function markRead(chatId) {
   /* -------------------- REPLIES -------------------- */
 
   function setReplyTo(message) {
+    const { activeChatId, replyTo } = get();
+
+    const next = message ?? null;
+
     if (
-      message &&
-      message.conversation_id !== get().activeChatId
+      next &&
+      (!activeChatId || next.conversation_id !== activeChatId)
     ) {
       return;
     }
 
-    const replyTo = message ?? null;
-
-    if (get().replyTo !== replyTo) {
-      set({ replyTo });
+    if (replyTo !== next) {
+      set({ replyTo: next });
     }
   }
 
   function clearReply() {
-    if (get().replyTo !== null) {
-      set({ replyTo: null });
-    }
+    setReplyTo(null);
   }
 
   /* -------------------- RESET -------------------- */
 
-function reset() {
-  generation++;
-  chatRequestId++;
+  function reset() {
+    generation++;
+    chatRequestId++;
 
-  conversationRequest = null;
-  messageSyncRequest = null;
+    conversationRequest = null;
+    messageSyncRequest = null;
+    refreshPending = false;
 
-  refreshPending = false;
+    readRequests.clear();
 
-  readRequests.clear();
+    const state = get();
 
-  set({ ...INITIAL_STATE });
-}
+    const changed = Object.entries(INITIAL_STATE).some(
+      ([key, value]) => !Object.is(state[key], value)
+    );
+
+    if (changed) {
+      set(INITIAL_STATE);
+    }
+  }
 
   /* -------------------- PUBLIC INTERFACE -------------------- */
 

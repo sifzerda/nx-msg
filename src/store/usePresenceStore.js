@@ -40,51 +40,50 @@ function invalidateRequest() {
 const usePresenceStore = create((set, get) => {
   /* -------------------- STATE UPDATES -------------------- */
 
-  function updatePresence(changes) {
-    set((state) => {
-      const next = { ...changes };
+function updatePresence(changes) {
+  set((state) => {
+    const next = { ...changes };
 
-      const rawUsers = changes.rawOnlineUserSet ?? state.rawOnlineUserSet;
-      const restrictedUsers = changes.restrictedUserSet ?? state.restrictedUserSet;
-      const loaded = changes.restrictionsLoaded ?? state.restrictionsLoaded;
-      const rawChanged = rawUsers !== state.rawOnlineUserSet && !shallow(rawUsers, state.rawOnlineUserSet);
-      const restrictionsChanged = restrictedUsers !== state.restrictedUserSet && !shallow(restrictedUsers, state.restrictedUserSet);
-      const loadedChanged = loaded !== state.restrictionsLoaded;
+    const rawUsers = changes.rawOnlineUserSet ?? state.rawOnlineUserSet;
+    const restrictedUsers = changes.restrictedUserSet ?? state.restrictedUserSet;
+    const loaded = changes.restrictionsLoaded ?? state.restrictionsLoaded;
+    const rawChanged = rawUsers !== state.rawOnlineUserSet && !shallow(rawUsers, state.rawOnlineUserSet);
+    const restrictionsChanged = restrictedUsers !== state.restrictedUserSet && !shallow(restrictedUsers, state.restrictedUserSet);
+    const loadedChanged = loaded !== state.restrictionsLoaded;
 
-      if (!rawChanged) {
-        delete next.rawOnlineUserSet;
-      }
+    if (!rawChanged) {
+      delete next.rawOnlineUserSet;
+    }
 
-      if (!restrictionsChanged) {
-        delete next.restrictedUserSet;
-      }
+    if (!restrictionsChanged) {
+      delete next.restrictedUserSet;
+    }
 
-      // Only recalculate visible users when the
-      // underlying presence data actually changes.
-      if (
-        rawChanged || restrictionsChanged || loadedChanged
-      ) {
-        const visibleUsers = new Set();
+    if (rawChanged || restrictionsChanged || loadedChanged) {
+      const visibleUsers = new Set();
 
-        if (loaded) {
-          for (const id of rawUsers) {
-            if (!restrictedUsers.has(id)) {
-              visibleUsers.add(id);
-            }
+      if (loaded) {
+        for (const id of rawUsers) {
+          if (!restrictedUsers.has(id)) {
+            visibleUsers.add(id);
           }
         }
-
-        if (!shallow(visibleUsers, state.onlineUserSet)) {
-          next.onlineUserSet = visibleUsers;
-        }
       }
 
-      return Object.entries(next).some(([key, value]) => !Object.is(state[key], value)
-      )
-        ? next
-        : state;
-    });
-  }
+      if (!shallow(visibleUsers, state.onlineUserSet)) {
+        next.onlineUserSet = visibleUsers;
+      }
+    }
+
+    for (const key of Object.keys(next)) {
+      if (!Object.is(state[key], next[key])) {
+        return next;
+      }
+    }
+
+    return state;
+  });
+}
 
   /* -------------------- RESTRICTIONS -------------------- */
 

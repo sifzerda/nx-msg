@@ -2,7 +2,7 @@
 
 "use client";
 
-import { memo, useEffect, useMemo } from "react";
+import { memo, useEffect } from "react";
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -30,7 +30,7 @@ const DATE_FORMATTER = new Intl.DateTimeFormat(undefined, {
 });
 
 function formatTime(date, now) {
-  if (!date) return "";
+  if (!date || !now) return "";
 
   const value = new Date(date);
 
@@ -88,10 +88,7 @@ const ChatListItem = memo(function ChatListItem({
   const timestamp =
     chat.last_message_at || chat.created_at;
 
-  const time = useMemo(
-    () => formatTime(timestamp, now),
-    [timestamp, now]
-  );
+const time = formatTime(timestamp, now);
 
   return (
     <Link

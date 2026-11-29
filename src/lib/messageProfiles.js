@@ -14,9 +14,10 @@ const PROFILE_COLUMNS = "id, username, display_name";
 
 const profileCache = new Map();
 const pendingRequests = new Map();
+const queuedProfiles = new Map();
 
-let queuedProfiles = new Map();
-let batchScheduled = false;
+let scheduled = false;
+let processing = false;
 let generation = 0;
 
 /* -------------------- CACHE -------------------- */
@@ -26,13 +27,12 @@ function getCachedProfile(id) {
 
   if (!entry) return undefined;
 
+  profileCache.delete(id);
+
   if (entry.expiresAt <= Date.now()) {
-    profileCache.delete(id);
     return undefined;
   }
 
-  // Move recently accessed profiles to the end.
-  profileCache.delete(id);
   profileCache.set(id, entry);
 
   return entry.profile;
@@ -48,17 +48,15 @@ function cacheProfile(id, profile, now) {
   });
 
   while (profileCache.size > MAX_CACHE_SIZE) {
-    const oldest = profileCache.keys().next().value;
-
-    profileCache.delete(oldest);
+    profileCache.delete(
+      profileCache.keys().next().value
+    );
   }
 }
 
 /* -------------------- PROFILE RETRIEVAL -------------------- */
 
 async function fetchBatch(entries, currentGeneration) {
-  const ids = entries.map(([id]) => id);
-
   try {
     if (currentGeneration !== generation) {
       for (const [, request] of entries) {
@@ -68,6 +66,8 @@ async function fetchBatch(entries, currentGeneration) {
       return;
     }
 
+    const ids = entries.map(([id]) => id);
+
     const { data, error } = await supabase
       .from("profiles")
       .select(PROFILE_COLUMNS)
@@ -75,12 +75,11 @@ async function fetchBatch(entries, currentGeneration) {
 
     if (error) throw error;
 
-    const profiles = new Map(
-      (data ?? []).map((profile) => [
-        profile.id,
-        profile,
-      ])
-    );
+    const profiles = new Map();
+
+    for (const profile of data ?? []) {
+      profiles.set(profile.id, profile);
+    }
 
     const isCurrent =
       currentGeneration === generation;
@@ -108,41 +107,69 @@ async function fetchBatch(entries, currentGeneration) {
     }
   } finally {
     for (const [id, request] of entries) {
-      if (pendingRequests.get(id) === request.promise) {
+      if (
+        pendingRequests.get(id) === request.promise
+      ) {
         pendingRequests.delete(id);
       }
     }
   }
 }
 
-/* -------------------- REQUEST BATCHING -------------------- */
+/* -------------------- REQUEST QUEUE -------------------- */
+
+function takeBatch() {
+  const entries = [];
+
+  for (const entry of queuedProfiles) {
+    entries.push(entry);
+    queuedProfiles.delete(entry[0]);
+
+    if (entries.length === BATCH_SIZE) {
+      break;
+    }
+  }
+
+  return entries;
+}
 
 async function flushQueue(currentGeneration) {
   if (currentGeneration !== generation) return;
 
-  batchScheduled = false;
+  scheduled = false;
 
-  const entries = [...queuedProfiles];
+  if (processing) return;
 
-  queuedProfiles.clear();
+  processing = true;
 
-  // Process bounded batches sequentially.
-  for (
-    let offset = 0;
-    offset < entries.length;
-    offset += BATCH_SIZE
-  ) {
-    await fetchBatch(
-      entries.slice(offset, offset + BATCH_SIZE),
-      currentGeneration
-    );
+  try {
+    while (
+      currentGeneration === generation &&
+      queuedProfiles.size
+    ) {
+      await fetchBatch(
+        takeBatch(),
+        currentGeneration
+      );
+    }
+  } finally {
+    if (currentGeneration === generation) {
+      processing = false;
+      scheduleBatch();
+    }
   }
 }
 
 function scheduleBatch() {
-  if (batchScheduled) return;
+  if (
+    scheduled ||
+    processing ||
+    !queuedProfiles.size
+  ) {
+    return;
+  }
 
-  batchScheduled = true;
+  scheduled = true;
 
   const currentGeneration = generation;
 
@@ -154,7 +181,6 @@ function scheduleBatch() {
 function requestProfile(id) {
   const cached = getCachedProfile(id);
 
-  // null represents a cached missing profile.
   if (cached !== undefined) {
     return Promise.resolve(cached);
   }
@@ -214,14 +240,14 @@ export async function getMessageProfiles(userIds) {
 export function clearMessageProfileCache() {
   generation++;
 
-  // Settle requests that have not started yet.
   for (const request of queuedProfiles.values()) {
     request.resolve(null);
   }
 
-  queuedProfiles = new Map();
-  batchScheduled = false;
-
+  queuedProfiles.clear();
   profileCache.clear();
   pendingRequests.clear();
+
+  scheduled = false;
+  processing = false;
 }
