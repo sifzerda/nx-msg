@@ -2,15 +2,7 @@
 
 import { create } from "zustand";
 import { shallow } from "zustand/shallow";
-
-import {
-  getConversations,
-  getMessages,
-  sendMessage,
-  markChatRead,
-  validateMessage,
-} from "@/lib/messages";
-
+import { getConversations, getMessages, sendMessage, markChatRead, validateMessage } from "@/lib/messages";
 import { uploadAttachment } from "@/lib/extras/attachments";
 
 /* -------------------- INITIAL STATE -------------------- */

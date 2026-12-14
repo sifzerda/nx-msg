@@ -74,9 +74,9 @@ Basic social messaging app demo with dummy accounts.
 
 This app has been deployed to Vercel. Visit the site: [Next Messenger](https://nx-msg.vercel.app/)
 
-![pic1](...)
-![pic2](...)
-![pic4](...)
+![pic1](https://github.com/user-attachments/assets/1483cfb3-59b2-48f7-9122-a1ca7b2b8302)
+![pic2](https://github.com/user-attachments/assets/14dab5af-07b0-4751-8c40-83cdcea30e96)
+![pic4](https://github.com/user-attachments/assets/382c41f6-638b-4903-99b3-d20015619908)
 
 ## Installation
 
