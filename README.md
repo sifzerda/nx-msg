@@ -1,4 +1,8 @@
-# NXT MSG
+# Next Messenger (NXT MSG)
+
+## Releases
+
+The latest release can be downloaded [here](https://github.com/sifzerda/nx-msg/releases/latest)
 
 ## Table of Contents
 
