@@ -13,29 +13,20 @@ const MAX_BODY_LENGTH = 250;
 
 function getSafePath(value) {
   return (
-    typeof value === "string" &&
-    value.length === DEFAULT_PATH.length + 37 &&
-    CHAT_PATH_PATTERN.test(value)
+    typeof value === "string" && value.length === DEFAULT_PATH.length + 37 && CHAT_PATH_PATTERN.test(value)
   )
-    ? value
-    : DEFAULT_PATH;
+    ? value : DEFAULT_PATH;
 }
 
 function getMessageId(value) {
   return (
-    typeof value === "string" &&
-    value.length === 36 &&
-    UUID_PATTERN.test(value)
+    typeof value === "string" && value.length === 36 && UUID_PATTERN.test(value)
   )
-    ? value.toLowerCase()
-    : null;
+    ? value.toLowerCase() : null;
 }
 
 function getText(value, fallback, maxLength) {
-  const text =
-    typeof value === "string"
-      ? value.trim()
-      : "";
+  const text = typeof value === "string" ? value.trim() : "";
 
   return (text || fallback).slice(0, maxLength);
 }
@@ -53,12 +44,9 @@ function parsePushData(event) {
     const data = event.data?.json();
 
     return (
-      data &&
-      typeof data === "object" &&
-      !Array.isArray(data)
+      data && typeof data === "object" && !Array.isArray(data)
     )
-      ? data
-      : {};
+      ? data : {};
   } catch {
     return {};
   }
@@ -72,32 +60,15 @@ async function handlePush(event) {
   const path = getSafePath(data.url);
   const messageId = getMessageId(data.messageId);
   const tag = getNotificationTag(path);
-
-  const title = getText(
-    data.title,
-    "New message",
-    MAX_TITLE_LENGTH
-  );
-
-  const body = getText(
-    data.body,
-    "You have a new message",
-    MAX_BODY_LENGTH
-  );
+  const title = getText(data.title, "New message", MAX_TITLE_LENGTH);
+  const body = getText(data.body, "You have a new message", MAX_BODY_LENGTH);
 
   let duplicate = false;
 
   if (messageId) {
     try {
-      const existing =
-        await self.registration.getNotifications({
-          tag,
-        });
-
-      duplicate = existing.some(
-        (notification) =>
-          notification.data?.messageId === messageId
-      );
+      const existing = await self.registration.getNotifications({ tag });
+      duplicate = existing.some((notification) => notification.data?.messageId === messageId);
     } catch {
       // Continue displaying notifications if
       // the browser cannot inspect existing ones.
@@ -106,37 +77,22 @@ async function handlePush(event) {
 
   await self.registration.showNotification(title, {
     body,
-
     icon: "/favicon.ico",
-
     tag,
-
     renotify: !duplicate,
-
     silent: duplicate,
-
-    data: {
-      url: path,
-      messageId,
-    },
+    data: { url: path, messageId },
   });
 }
 
-self.addEventListener("push", (event) => {
-  event.waitUntil(handlePush(event));
-});
+self.addEventListener("push", (event) => { event.waitUntil(handlePush(event)) });
 
 /* -------------------- WINDOW NAVIGATION -------------------- */
 
 async function focusMessenger(path) {
   const origin = self.location.origin;
-
   const targetUrl = new URL(path, origin);
-
-  const windows = await self.clients.matchAll({
-    type: "window",
-    includeUncontrolled: true,
-  });
+  const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true, });
 
   let reusableWindow = null;
 
@@ -155,9 +111,7 @@ async function focusMessenger(path) {
       }
     }
 
-    const isMessenger =
-      url.pathname === DEFAULT_PATH ||
-      url.pathname.startsWith("/messages/");
+    const isMessenger = url.pathname === DEFAULT_PATH || url.pathname.startsWith("/messages/");
 
     if (isMessenger && !reusableWindow) {
       reusableWindow = client;
@@ -166,8 +120,7 @@ async function focusMessenger(path) {
 
   if (reusableWindow) {
     try {
-      const navigated =
-        await reusableWindow.navigate(targetUrl.href);
+      const navigated = await reusableWindow.navigate(targetUrl.href);
 
       if (navigated) {
         return await navigated.focus();
@@ -184,10 +137,6 @@ async function focusMessenger(path) {
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-
-  const path = getSafePath(
-    event.notification.data?.url
-  );
-
+  const path = getSafePath(event.notification.data?.url);
   event.waitUntil(focusMessenger(path));
 });

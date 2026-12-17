@@ -25,6 +25,21 @@ const geistMono = Geist_Mono({
 export const metadata = {
   title: "Messenger",
   description: "Real-time messaging application",
+  applicationName: "Messenger",
+  appleWebApp: {
+    capable: true,
+    title: "Messenger",
+    statusBarStyle: "default",
+  },
+  icons: {
+    apple: "/icons/apple-touch-icon.png",
+  },
+};
+
+export const viewport = {
+  themeColor: "#111827",
+  width: "device-width",
+  initialScale: 1,
 };
 
 export default async function RootLayout({ children }) {
