@@ -16,7 +16,7 @@
 
 ## Description
 
-Basic social messaging app demo with dummy accounts. 
+Basic social messaging app tested with dummy accounts. 
 
 ### Features:
 
