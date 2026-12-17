@@ -1,6 +1,7 @@
 // src/components/Footer.jsx
 
 import Link from "next/link";
+import InstallAppButton from "@/components/InstallAppButton";
 
 const AUTHENTICATED_LINKS = [
   {
@@ -25,15 +26,22 @@ const GUEST_LINKS = [
 ];
 
 export default function Footer({ user = null }) {
-  const links = user
-    ? AUTHENTICATED_LINKS
-    : GUEST_LINKS;
+  const links = user ? AUTHENTICATED_LINKS : GUEST_LINKS;
 
   return (
-    <footer className="flex h-10 shrink-0 items-center justify-between gap-4 border-t border-gray-800 bg-gray-900 px-4 text-xs text-gray-400 md:px-6">
-      <p className="shrink-0">
-        © {new Date().getFullYear()} Messenger
-      </p>
+    <footer className="flex h-10 shrink-0 items-center justify-between gap-3 border-t border-gray-800 bg-gray-900 px-4 text-xs text-gray-400 md:px-6">
+
+      {/* Copyright and installation */}
+
+      <div className="flex min-w-0 items-center gap-3">
+        <p className="shrink-0">
+          © {new Date().getFullYear()} Messenger
+        </p>
+
+        <InstallAppButton />
+      </div>
+
+      {/* User and navigation */}
 
       <div className="flex min-w-0 items-center gap-4">
         {user && (
