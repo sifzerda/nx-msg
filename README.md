@@ -102,6 +102,19 @@ npm install
 - [Sharp](https://www.npmjs.com/package/sharp)
 - [Jest](https://jestjs.io/)
 - [Knip](https://github.com/okonet/knip)
+- [Tauri]()
+- [Rust]()
+- [Cargo]()
+- [WebView2]()
+- [NSIS]()
+- [WinX Toolset]()
+- [PWA]()
+- [Service Worker]()
+- [Web App Manifest]()
+- [Web Push API]()
+
+
+
 
 ## Support
 

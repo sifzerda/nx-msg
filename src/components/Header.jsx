@@ -2,72 +2,33 @@
 
 "use client";
 
+import WalkieTalkieIcon from "@/components/WalkieTalkieIcon";
 import { useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-
-import {
-  MessageCircle,
-  Users,
-  LogOut,
-  LogIn,
-  UserPlus,
-  Settings,
-  LoaderCircle,
-} from "lucide-react";
-
-import {
-  logout,
-  redirectAfterLogout,
-} from "@/lib/logout";
+import { MessageCircle, Users, LogOut, LogIn, UserPlus, Settings, LoaderCircle } from "lucide-react";
+import { logout, redirectAfterLogout } from "@/lib/logout";
 
 const AUTHENTICATED_LINKS = [
-  {
-    href: "/messages",
-    label: "Messages",
-    icon: MessageCircle,
-  },
-  {
-    href: "/contacts",
-    label: "Contacts",
-    icon: Users,
-  },
-  {
-    href: "/settings",
-    label: "Settings",
-    icon: Settings,
-  },
+  { href: "/messages", label: "Messages", icon: MessageCircle },
+  { href: "/contacts", label: "Contacts", icon: Users },
+  { href: "/settings", label: "Settings", icon: Settings },
 ];
 
 const GUEST_LINKS = [
-  {
-    href: "/login",
-    label: "Login",
-    icon: LogIn,
-  },
-  {
-    href: "/register",
-    label: "Register",
-    icon: UserPlus,
-  },
+  { href: "/login", label: "Login", icon: LogIn },
+  { href: "/register", label: "Register", icon: UserPlus },
 ];
 
-const NAV_LINK_CLASS =
-  "flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors";
+const NAV_LINK_CLASS = "flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors";
 
 export default function Header({ user = null }) {
   const pathname = usePathname() ?? "";
-
   const logoutRef = useRef(false);
-
-  const [loggingOut, setLoggingOut] =
-    useState(false);
-
+  const [loggingOut, setLoggingOut] = useState(false);
   const [error, setError] = useState("");
 
-  const links = user
-    ? AUTHENTICATED_LINKS
-    : GUEST_LINKS;
+  const links = user ? AUTHENTICATED_LINKS : GUEST_LINKS;
 
   async function handleLogout() {
     if (logoutRef.current) return;
@@ -83,10 +44,7 @@ export default function Header({ user = null }) {
       const result = await logout();
 
       if (result.pushCleanupError) {
-        console.warn(
-          "Push cleanup failed:",
-          result.pushCleanupError
-        );
+        console.warn("Push cleanup failed:", result.pushCleanupError);
       }
 
       redirectAfterLogout();
@@ -95,9 +53,8 @@ export default function Header({ user = null }) {
     } catch (error) {
       console.error("Logout failed:", error);
 
-      setError(
-        error?.message || "Could not log out."
-      );
+      setError(error?.message || "Could not log out.");
+
     } finally {
       if (!navigating) {
         logoutRef.current = false;
@@ -108,31 +65,17 @@ export default function Header({ user = null }) {
 
   return (
     <header className="relative flex h-16 shrink-0 items-center justify-between gap-2 border-b border-gray-800 bg-gray-900 px-3 sm:gap-4 sm:px-4 md:px-6">
-      <Link
-        href={user ? "/messages" : "/login"}
-        prefetch={false}
-        aria-label="Messenger home"
-        className="flex shrink-0 items-center gap-2 text-lg font-bold text-white"
-      >
-        <MessageCircle
-          size={24}
-          className="text-blue-400"
-          aria-hidden="true"
-        />
+      <Link href={user ? "/messages" : "/login"} prefetch={false} aria-label="Messenger home"
+        className="flex shrink-0 items-center gap-2 text-lg font-bold text-white">
 
-        <span className="hidden lg:inline">
-          Messenger
-        </span>
+        <WalkieTalkieIcon size={40} strokeWidth={1.7} className="text-blue-500" />
+
+        <span className="hidden lg:inline">Messenger</span>
       </Link>
 
-      <nav
-        aria-label="Main navigation"
-        className="flex min-w-0 items-center gap-1"
-      >
+      <nav aria-label="Main navigation" className="flex min-w-0 items-center gap-1">
         {links.map(({ href, label, icon: Icon }) => {
-          const active =
-            pathname === href ||
-            pathname.startsWith(`${href}/`);
+          const active = pathname === href || pathname.startsWith(`${href}/`);
 
           return (
             <Link
@@ -144,21 +87,14 @@ export default function Header({ user = null }) {
               aria-current={
                 active ? "page" : undefined
               }
-              className={`${NAV_LINK_CLASS} ${
-                active
-                  ? "bg-blue-600 text-white"
-                  : "text-gray-400 hover:bg-gray-800 hover:text-white"
-              }`}
-            >
-              <Icon
-                size={18}
-                className="shrink-0"
-                aria-hidden="true"
-              />
+              className={`${NAV_LINK_CLASS} ${active
+                ? "bg-blue-600 text-white"
+                : "text-gray-400 hover:bg-gray-800 hover:text-white"
+                }`}>
 
-              <span className="hidden md:inline">
-                {label}
-              </span>
+              <Icon size={18} className="shrink-0" aria-hidden="true" />
+
+              <span className="hidden md:inline">{label}</span>
             </Link>
           );
         })}
@@ -176,50 +112,28 @@ export default function Header({ user = null }) {
             </p>
           </div>
 
-          <button
-            type="button"
+          <button type="button"
             onClick={handleLogout}
             disabled={loggingOut}
-            title={
-              loggingOut
-                ? "Logging out..."
-                : "Log out"
-            }
-            aria-label={
-              loggingOut
-                ? "Logging out"
-                : "Log out"
-            }
+            title={loggingOut ? "Logging out..." : "Log out"}
+            aria-label={loggingOut ? "Logging out" : "Log out"}
             aria-busy={loggingOut}
-            className="flex shrink-0 items-center gap-2 rounded-lg border border-gray-700 px-3 py-2 text-sm text-gray-300 transition-colors hover:border-red-500 hover:bg-red-500/10 hover:text-red-400 disabled:cursor-not-allowed disabled:opacity-50"
-          >
+            className="flex shrink-0 items-center gap-2 rounded-lg border border-gray-700 px-3 py-2 text-sm text-gray-300 transition-colors hover:border-red-500 hover:bg-red-500/10 hover:text-red-400 disabled:cursor-not-allowed disabled:opacity-50">
+
             {loggingOut ? (
-              <LoaderCircle
-                size={18}
-                className="animate-spin"
-                aria-hidden="true"
-              />
+              <LoaderCircle size={18} className="animate-spin" aria-hidden="true" />
             ) : (
-              <LogOut
-                size={18}
-                aria-hidden="true"
-              />
+              <LogOut size={18} aria-hidden="true" />
             )}
 
-            <span className="hidden lg:inline">
-              {loggingOut
-                ? "Logging out..."
-                : "Logout"}
-            </span>
+            <span className="hidden lg:inline">{loggingOut ? "Logging out..." : "Logout"}</span>
+
           </button>
         </div>
       )}
 
       {error && (
-        <div
-          role="alert"
-          className="absolute right-3 top-full z-50 mt-2 max-w-sm rounded-lg border border-red-500/30 bg-gray-900 p-3 text-sm text-red-400 shadow-lg"
-        >
+        <div role="alert" className="absolute right-3 top-full z-50 mt-2 max-w-sm rounded-lg border border-red-500/30 bg-gray-900 p-3 text-sm text-red-400 shadow-lg">
           {error}
         </div>
       )}
