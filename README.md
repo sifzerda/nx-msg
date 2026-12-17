@@ -88,33 +88,36 @@ npm install
 ## Tech
 
 - [Next.js](https://nextjs.org/)
+- [React](https://react.dev/)
 - [Supabase](https://supabase.com/)
 - [PostgreSQL](https://www.postgresql.org/)
 - [Zustand](https://github.com/pmndrs/zustand)
-- [TailwindCSS](https://tailwindcss.com/)
+- [Tailwind CSS](https://tailwindcss.com/)
 - [Vercel](https://vercel.com/)
-- [Web Push](https://web-push.com/)
-- [Service Worker](https://developer.mozilla.org/en-US/docs/Web/API/Service_Worker_API)
+- [Web Push](https://www.npmjs.com/package/web-push)
 - [GIPHY API](https://developers.giphy.com/)
 - [Cheerio](https://www.npmjs.com/package/cheerio)
 - [ipaddr.js](https://www.npmjs.com/package/ipaddr.js)
-- [undici](https://www.npmjs.com/package/undici)
+- [Undici](https://www.npmjs.com/package/undici)
 - [Sharp](https://www.npmjs.com/package/sharp)
 - [Jest](https://jestjs.io/)
-- [Knip](https://github.com/okonet/knip)
-- [Tauri]()
-- [Rust]()
-- [Cargo]()
-- [WebView2]()
-- [NSIS]()
-- [WinX Toolset]()
-- [PWA]()
-- [Service Worker]()
-- [Web App Manifest]()
-- [Web Push API]()
+- [Knip](https://knip.dev/)
 
+### Desktop Application
 
+- [Tauri](https://tauri.app/)
+- [Rust](https://www.rust-lang.org/)
+- [Cargo](https://doc.rust-lang.org/cargo/)
+- [WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)
+- [NSIS](https://nsis.sourceforge.io/)
+- [WiX Toolset](https://wixtoolset.org/)
 
+### Progressive Web Application
+
+- [PWA](https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps)
+- [Service Worker](https://developer.mozilla.org/en-US/docs/Web/API/Service_Worker_API)
+- [Web App Manifest](https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps/Manifest)
+- [Web Push API](https://developer.mozilla.org/en-US/docs/Web/API/Push_API)
 
 ## Support
 
@@ -141,7 +144,7 @@ Distributed under the MIT License. See LICENSE.txt for more information.
 
 ## Project Status
 
-This project is incomplete and requires further development. 
+This project is complete. 
 
 ## Dev
 
@@ -157,6 +160,3 @@ npx jest MessageBubble.test MessageReactions.test MessageReply.test --runInBand
 # run all tests
 npx jest --runInBand
 ```
-
-
-
